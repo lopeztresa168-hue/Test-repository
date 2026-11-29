@@ -28,6 +28,8 @@ on:
           - green
           - sortino
           - sharpe
+          - lev
+          - combo
         default: 'green'
       pool_max_members:
         description: '[pool_search] حداکثر تعداد اعضای پرتفوی'
@@ -2297,7 +2299,7 @@ jobs:
             exit 1
           fi
           fail() { echo "❌ پارامتر نامعتبر: $1"; exit 1; }
-          [[ "$POOL_OBJECTIVE" =~ ^(green|sortino|sharpe)$ ]]        || fail "pool_objective=$POOL_OBJECTIVE"
+          [[ "$POOL_OBJECTIVE" =~ ^(green|sortino|sharpe|lev|combo)$ ]]        || fail "pool_objective=$POOL_OBJECTIVE"
           [[ "$POOL_MAX_MEMBERS" =~ ^[0-9]+$ ]]                || fail "pool_max_members=$POOL_MAX_MEMBERS"
           [[ "$POOL_MAX_PER_FILE" =~ ^[0-9]+$ ]]               || fail "pool_max_per_file=$POOL_MAX_PER_FILE"
           [[ "$POOL_MIN_TRADES" =~ ^[0-9]+$ ]]                 || fail "pool_min_trades=$POOL_MIN_TRADES"
@@ -3120,7 +3122,7 @@ jobs:
                   "seed": as_str(m["seed"]),
                   "repeat_hours": as_str(m["repeat_hours"]),
               }
-              if r["objective"] not in ("green", "sortino", "sharpe"):
+              if r["objective"] not in ("green", "sortino", "sharpe", "lev", "combo"):
                   fail(f"[{tag}] objective={r['objective']}")
               for k in ("max_members", "max_per_file", "min_trades", "time_budget", "seed"):
                   if not re.fullmatch(r"[0-9]+", r[k]):
