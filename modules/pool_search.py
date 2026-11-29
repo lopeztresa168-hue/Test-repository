@@ -44,6 +44,18 @@ MODES (--mode)
           the result is never worse than the start under that objective. Writes polish_changes.csv next to the usual files.
 
 POOL_DIR: any folder tree; every *.enc found recursively is one strategy file (name = parent folder, else file name).
+OBJECTIVE 'lev' (leverage-aware, needs the daily series stored in the caches = CACHE_VERSION 2):
+        leverage = min(LEV_CAP, LEV_K / max monthly depth), where the monthly depth of a month is the lowest point of the running sum
+        of closed trades (portfolio as a whole, ordered by exit day) measured from the first day of that month, and max monthly depth is the
+        worst month.  score = leverage * sum_m f(profit_m)  with f(p) = min(p, LEV_CLIP * median(profit_m)) for p >= 0 and LEV_LOSS_W * p for p < 0
+        (profit above 2x the median month does not count -> profit must be spread over the months; a losing month costs 3x).
+        --lev-k 90 --lev-cap 100 --lev-clip 2 --lev-loss-weight 3.   Only the 'none' filter has a leverage score.
+OBJECTIVE 'combo' = green + lev in ONE score (needs the daily series of CACHE_VERSION 2).  Three parts, multiplied:
+        score = W^p  x  S  x  (leverage x total profit)
+          W = share of profitable months (p = --combo-win-pow, default 2)      -> more winning months
+          S = min(1, CAP / best_month_share)  (CAP = --max-month-share)         -> profit spread over the months
+          leverage x total = min(LEV_CAP, LEV_K / worst monthly depth) x total  -> big profit with small depth
+        with 100% winning months and a spread-out profit, W = S = 1 and the score is exactly leverage x total.
 Options: --max-members 25 --min-gain 0.01 --min-trades 5 --max-per-file 3 --objective green|sortino|sharpe --max-month-share 0.25
          --tune-weights --jobs 8 --start 2018-01 --end 2026-05 --rebuild
 """
@@ -56,7 +68,23 @@ from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 SESSIONS = {'all': (0, 24), 'asia': (0, 9), 'london': (8, 17), 'ny': (13, 22), 'overlap': (13, 17)}
 FILTERS = ['none', 'both', 'btc', 'coin']
-CACHE_VERSION = 1                      # bump when the candidate-building logic changes -> all caches become stale
+LEV_K, LEV_CAP, LEV_LOSS_W, LEV_CLIP = 90.0, 100.0, 3.0, 2.0     # objective 'lev' (overridden by --lev-* in main)
+COMBO_WIN_POW = 2.0
+LEV_OBJ = ('lev', 'combo')
+DAY_STARTS = None                                                # first daily column of every month (set in main)
+
+
+def day_axis(month_index):
+    """daily axis of the caches: day0, number of days, index of the first day of each month"""
+    day0 = month_index[0].start_time.normalize()
+    td = (month_index[-1].end_time.normalize() - day0).days + 1
+    starts = np.array([(p.start_time.normalize() - day0).days for p in month_index])
+    return day0, td, starts
+
+
+def series_key(a):
+    return 'day' if a.objective in LEV_OBJ else 'none'
+CACHE_VERSION = 2                      # bump when the candidate-building logic changes -> all caches become stale
 CACHE_DIR_IN_REPO = 'pool_candidates'
 _CACHE_RE = re.compile(r'^(?P<name>.+)__(?P<sha>[0-9a-f]{12})__(?P<pk>[0-9a-f]{8})[.]npz[.]enc$')
 SOURCE_DIR_IN_REPO = 'aggregated'
@@ -124,6 +152,8 @@ def _one_file_raw(args):
     t['pnl'] = t.profitPercent.values + fee
     t['h'] = et.dt.hour.values
     t['xm'] = xm.values
+    day0, td, _ = day_axis(month_index)
+    t['xpos'] = (pd.to_datetime(t.exitTime, utc=True).dt.tz_localize(None).dt.normalize() - day0).dt.days.values
     t['keep_none'] = True
     t['keep_both'] = ~((btc > .30) | (cr > .25))      # NaN comparisons are False -> trade kept
     t['keep_btc'] = ~(btc > .30)
@@ -139,6 +169,9 @@ def _one_file_raw(args):
             for f in FILTERS:
                 sf = s[s['keep_' + f]]
                 series[f] = sf.groupby('xm').pnl.sum().reindex(month_index, fill_value=0.0).values.astype(np.float32)
+            xp = s.xpos.values
+            okp = (xp >= 0) & (xp < td)
+            series['day'] = np.bincount(xp[okp], weights=s.pnl.values[okp], minlength=td).astype(np.float32)   # pnl per EXIT day ('none' filter)
             out.append(((name, str(coin), str(typ), sname), series, len(s)))
     return out
 
@@ -157,12 +190,12 @@ def build_candidates(a, month_index):
     print(f'{len(files)} files found, building candidates with {a.jobs} jobs ...')
     jobs = [(f, a.password, a.fee, ret, month_index, a.min_trades) for f in files]
     keys, ns = [], []
-    mats = {f: [] for f in FILTERS}
+    mats = {f: [] for f in FILTERS + ['day']}
     with ProcessPoolExecutor(a.jobs) as ex:
         for k, res in enumerate(ex.map(_one_file, jobs, chunksize=4), 1):
             for key, series, n in res:
                 keys.append(key); ns.append(n)
-                for f in FILTERS:
+                for f in FILTERS + ['day']:
                     mats[f].append(series[f])
             if k % 50 == 0:
                 print(f'  {k}/{len(files)} files, {len(keys)} candidates')
@@ -173,8 +206,46 @@ def build_candidates(a, month_index):
 CAP = 0.25                              # green objective: best month should be <= CAP of the total profit (soft penalty)
 
 
+def lev_detail(P):
+    """P: (n, Td) portfolio DAILY pnl (by exit day) -> dict of (n,) arrays: depth (>=0), lev, total, monthly profit (n, T), monthly depth (n, T)"""
+    st = DAY_STARTS
+    C = np.cumsum(P, axis=1)
+    prev = np.concatenate([np.zeros((P.shape[0], 1)), C], axis=1)[:, st]
+    lens = np.diff(np.append(st, P.shape[1]))
+    mdep = np.minimum(np.minimum.reduceat(C - np.repeat(prev, lens, axis=1), st, axis=1), 0.0)
+    pm = np.add.reduceat(P, st, axis=1)
+    depth = -mdep.min(1)
+    lev = np.minimum(LEV_CAP, LEV_K / np.maximum(depth, 1e-9))
+    return dict(depth=depth, lev=lev, total=pm.sum(1), pm=pm, mdep=mdep)
+
+
+def lev_score(P):
+    d = lev_detail(P)
+    pm = d['pm']
+    cap = LEV_CLIP * np.maximum(np.median(pm, axis=1), 1e-9)
+    mon = np.where(pm >= 0, np.minimum(pm, cap[:, None]), LEV_LOSS_W * pm).sum(1)
+    return np.where(d['total'] > 0, np.maximum(d['lev'] * mon, -8.0), -9.0)
+
+
+def combo_parts(P):
+    """P: (n, Td) daily series -> dict with the 3 parts of the 'combo' score (arrays of shape (n,))"""
+    d = lev_detail(P)
+    pm = d['pm']
+    tot = d['total']
+    share = np.where(tot > 0, pm.max(1) / np.where(tot > 0, tot, 1), 1.0)
+    d['W'] = (pm > 0).sum(1) / pm.shape[1]
+    d['S'] = np.minimum(1.0, CAP / np.maximum(share, 1e-9))
+    d['share'] = share
+    d['score'] = np.where(tot > 0, np.maximum((d['W'] ** COMBO_WIN_POW) * d['S'] * d['lev'] * tot, -8.0), -9.0)
+    return d
+
+
 def score_rows(P, objective):
-    """P: (n, T) portfolio monthly series -> (n,) scores"""
+    """P: (n, T) portfolio monthly series (objective 'lev': (n, Td) DAILY series) -> (n,) scores"""
+    if objective == 'lev':
+        return lev_score(P)
+    if objective == 'combo':
+        return combo_parts(P)['score']
     mean = P.mean(1)
     if objective == 'sharpe':
         sd = P.std(1)
@@ -222,8 +293,9 @@ def search(C, keys, a, init=None, init_w=None, X=None, kick=0, rng=None, rand_to
     def scores(base, ok):
         sc = np.full(n, -9.0)
         idx = np.where(ok)[0]
-        for s in range(0, len(idx), 4000):
-            ch = idx[s:s + 4000]
+        step_n = 600 if a.objective in LEV_OBJ else 4000
+        for s in range(0, len(idx), step_n):
+            ch = idx[s:s + step_n]
             sc[ch] = score_rows(base[None, :] + X[ch], a.objective)
         return sc
 
@@ -325,8 +397,8 @@ def report(keys, CF, ns, a, idx, sel=None, w=None):
     """STEP 1 (selection, no filter) + STEP 2 (filters on the final portfolio) + write csv files.
     sel / w given -> the portfolio is already decided (polish mode), only the report is produced."""
     if sel is None:
-        sel, _ = search_multi(CF['none'], keys, a)
-        w = tune_weights(CF['none'], sel, a) if a.tune_weights else {i: 1.0 for i in sel}
+        sel, _ = search_multi(CF[series_key(a)], keys, a)
+        w = tune_weights(CF[series_key(a)], sel, a) if a.tune_weights else {i: 1.0 for i in sel}
     rows = []
     for i in sel:
         s = CF['none'][i].astype(np.float64)
@@ -344,12 +416,28 @@ def report(keys, CF, ns, a, idx, sel=None, w=None):
         P = sum(CF[f][i].astype(np.float64) * w[i] for i in sel)
         series[f] = P
         d = describe(P); d['filter'] = f
-        d['score'] = round(float(score_rows(P[None, :], a.objective)[0]), 2)
+        if a.objective in LEV_OBJ:
+            d['score'] = round(float(score_rows(sum(CF['day'][i].astype(np.float64) * w[i] for i in sel)[None, :], a.objective)[0]), 2) if f == 'none' else np.nan
+        else:
+            d['score'] = round(float(score_rows(P[None, :], a.objective)[0]), 2)
         d['best_month_share'] = round(float(P.max() / P.sum()), 2) if P.sum() > 0 else None
         res.append(d)
     R = pd.DataFrame(res).set_index('filter')
     print(R.to_string())
     best_f = R.score.idxmax()
+    if a.objective in LEV_OBJ:
+        D = lev_detail(sum(CF['day'][i].astype(np.float64) * w[i] for i in sel)[None, :])
+        dep, lev, tot = float(D['depth'][0]), float(D['lev'][0]), float(D['total'][0])
+        print(f"\n== leverage metric (no filter, daily series) ==\n   max monthly depth {-dep:.2f} | leverage = min({LEV_CAP:g}, {LEV_K:g}/depth) = {lev:.2f} | total profit {tot:.1f} | total x leverage {tot * lev:.0f}")
+        md = pd.DataFrame({'profit': D['pm'][0], 'depth': D['mdep'][0]}, index=idx.astype(str))
+        md.index.name = 'month'
+        md.round(3).to_csv(os.path.join(a.out, 'monthly_depth.csv'))
+        if a.objective == 'combo':
+            Q = combo_parts(sum(CF['day'][i].astype(np.float64) * w[i] for i in sel)[None, :])
+            print(f"   COMBO parts: W (profitable months) {Q['W'][0]*100:.1f}%  ^{COMBO_WIN_POW:g} = {Q['W'][0]**COMBO_WIN_POW:.3f} | "
+                  f"S (spread; best month {Q['share'][0]*100:.1f}% of total, cap {CAP*100:.0f}%) = {Q['S'][0]:.3f} | leverage x total = {tot * lev:.0f}"
+                  f"  ->  score {Q['score'][0]:.0f}")
+        print(f"   months with depth < -1: {(md.depth < -1).sum()} | < -5: {(md.depth < -5).sum()} | worst month profit {md.profit.min():.2f}")
     R.to_csv(os.path.join(a.out, 'filters_compare.csv'))
     pd.DataFrame({f: series[f] for f in FILTERS}, index=idx.astype(str)).to_csv(os.path.join(a.out, 'portfolio_monthly_by_filter.csv'))
     print(f"\nBEST FILTER: {best_f}   (highest score; win% {R.loc[best_f, 'win_pct']}, total {R.loc[best_f, 'total']}, "
@@ -416,12 +504,12 @@ def polish_mode(a, keys, CF, ns, idx):
         print(f'  ! {len(lost)} members no longer exist as candidates (data / params changed) and are dropped: ' + '; '.join('/'.join(k) for k in lost[:10]))
     if not init:
         sys.exit('polish: none of the saved members exist among the candidates')
-    X = CF['none'].astype(np.float64)
+    X = CF[series_key(a)].astype(np.float64)
     before = sum(X[i] * w0[i] for i in init)
     s0 = float(score_rows(before[None, :], a.objective)[0])
-    sel, w = search_multi(CF['none'], keys, a, init=init, init_w=w0)
+    sel, w = search_multi(CF[series_key(a)], keys, a, init=init, init_w=w0)
     if a.tune_weights:
-        w = tune_weights(CF['none'], sel, a, w0=w)
+        w = tune_weights(CF[series_key(a)], sel, a, w0=w)
     after = sum(X[i] * w[i] for i in sel)
     s1 = float(score_rows(after[None, :], a.objective)[0])
     print(f'\n== polish ({a.objective}): score {s0:.3f} -> {s1:.3f}   ({len(init)} -> {len(sel)} members) ==')
@@ -525,7 +613,8 @@ def _build_one(args):
         print(f"  ! {item['name']}: {e}", file=sys.stderr)
         return item['name'], f'error: {e}', 0
     T = len(month_index)
-    arrays = {f: (np.vstack([r[1][f] for r in res]) if res else np.zeros((0, T), np.float32)) for f in FILTERS}
+    td = day_axis(month_index)[1]
+    arrays = {f: (np.vstack([r[1][f] for r in res]) if res else np.zeros((0, td if f == 'day' else T), np.float32)) for f in FILTERS + ['day']}
     meta = dict(name=item['name'], src_sha=item['sha'], params_key=pk, months=T, candidates=len(res), version=CACHE_VERSION)
     buf = io.BytesIO()
     np.savez_compressed(buf, keys=np.array([json.dumps(list(r[0])) for r in res], dtype='U'),
@@ -563,7 +652,8 @@ def build_mode(a, idx):
 # ---------------------------------------------------------------- incremental pipeline: search
 def search_mode(a, idx):
     pl = make_plan(a)
-    keys, ns, mats, missing = [], [], {f: [] for f in FILTERS}, []
+    keys, ns, mats, missing = [], [], {f: [] for f in FILTERS + ['day']}, []
+    td = day_axis(idx)[1]
     for s in pl['sources']:
         p = os.path.join(a.repo_dir, CACHE_DIR_IN_REPO, s['cache'])
         if not os.path.isfile(p):
@@ -571,12 +661,12 @@ def search_mode(a, idx):
             continue
         with open(p, 'rb') as f:
             z = np.load(io.BytesIO(_dec_bytes(f.read(), a.password)), allow_pickle=False)
-        if z['none'].shape[1] != len(idx):
+        if z['none'].shape[1] != len(idx) or 'day' not in z.files or z['day'].shape[1] != td:
             missing.append(s['name'])
             continue
         keys += [tuple(json.loads(k)) for k in z['keys']]
         ns += [int(x) for x in z['ns']]
-        for fl in FILTERS:
+        for fl in FILTERS + ['day']:
             mats[fl].append(z[fl])
     n_src = len(pl['sources'])
     pct = 100.0 * len(missing) / max(1, n_src)
@@ -614,8 +704,15 @@ def main():
     ap.add_argument('--max-members', type=int, default=25)
     ap.add_argument('--max-per-file', type=int, default=3)
     ap.add_argument('--min-gain', type=float, default=0.01, help='stop adding when objective gain is below this')
-    ap.add_argument('--objective', choices=['green', 'sortino', 'sharpe'], default='green',
-                    help='green = profitable months - losing months, with a profit-spread penalty (see --max-month-share)')
+    ap.add_argument('--objective', choices=['green', 'sortino', 'sharpe', 'lev', 'combo'], default='green',
+                    help='green = profitable months - losing months, with a profit-spread penalty (see --max-month-share); '
+                         'lev = leverage (LEV_K / worst monthly depth) x spread-aware profit; '
+                         'combo = green + lev: (winning months)^p x (profit spread) x (leverage x total profit) (see docstring)')
+    ap.add_argument('--combo-win-pow', type=float, default=2.0, help='combo: exponent p of the profitable-months share W')
+    ap.add_argument('--lev-k', type=float, default=90.0, help='lev: leverage = lev-k / max monthly depth')
+    ap.add_argument('--lev-cap', type=float, default=100.0, help='lev: maximum leverage')
+    ap.add_argument('--lev-clip', type=float, default=2.0, help='lev: monthly profit above (lev-clip x median month) does not count')
+    ap.add_argument('--lev-loss-weight', type=float, default=3.0, help='lev: a losing month counts this many times')
     ap.add_argument('--max-month-share', type=float, default=0.25,
                     help='green objective: best month should not exceed this share of the total profit')
     ap.add_argument('--time-budget', type=float, default=0.0,
@@ -638,8 +735,10 @@ def main():
     ap.add_argument('--keep-keys', type=int, default=16, help='plan: how many fee/min-trades/end combinations (params keys) may stay cached side by side')
     ap.add_argument('--max-missing-pct', type=float, default=5.0, help='search: tolerated share of files without cache')
     a = ap.parse_args()
-    global CAP
+    global CAP, LEV_K, LEV_CAP, LEV_CLIP, LEV_LOSS_W, COMBO_WIN_POW, DAY_STARTS
     CAP = a.max_month_share
+    LEV_K, LEV_CAP, LEV_CLIP, LEV_LOSS_W = a.lev_k, a.lev_cap, a.lev_clip, a.lev_loss_weight
+    COMBO_WIN_POW = a.combo_win_pow
 
     need = {'all': ['password', 'data', 'regime'], 'plan': ['repo_dir', 'regime'],
             'build': ['password', 'data', 'regime', 'manifest'], 'search': ['password', 'repo_dir', 'regime']}[a.mode]
@@ -651,6 +750,7 @@ def main():
     if miss:
         ap.error(f'--mode {a.mode} needs ' + ', '.join('--' + n.replace('_', '-') for n in miss))
     idx = pd.period_range(a.start, a.end, freq='M')
+    DAY_STARTS = day_axis(idx)[2]
 
     if a.mode == 'plan':
         return plan_mode(a)
