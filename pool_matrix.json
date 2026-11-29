@@ -1,6 +1,6 @@
 {
   "defaults": {
-    "objective": "green",
+    "objective": "combo",
     "fee": 0,
     "tune_weights": true,
     "polish": true,
