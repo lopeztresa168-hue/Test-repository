@@ -56,6 +56,16 @@ OBJECTIVE 'combo' = green + lev in ONE score (needs the daily series of CACHE_VE
           S = min(1, CAP / best_month_share)  (CAP = --max-month-share)         -> profit spread over the months
           leverage x total = min(LEV_CAP, LEV_K / worst monthly depth) x total  -> big profit with small depth
         with 100% winning months and a spread-out profit, W = S = 1 and the score is exactly leverage x total.
+OBJECTIVE 'mm' = the money management IS the score (daily series, no cache change).  The 'lev' part  90 / depth  is replaced by the
+        real sizing rule of modules/money_management.py:
+            dd     = worst PEAK-TO-TROUGH of the running sum of the whole portfolio (no monthly reset, ALL months together) x MM_DD_FIX
+                     (daily netting under-states the trade-by-trade drawdown by up to ~8%, so it is scaled by 1.1)
+            size N = MM_SAFETY x MM_LOSS / (dd/100)      (USDT per trade; so that the drawdown of the own money stays below MM_LOSS)
+            profit = total x N / 100  =  MM_SAFETY x MM_LOSS x total / dd       (dollars over the whole history at that size)
+            score  = W^p x S x min(1, N / MM_MIN_SIZE) x profit
+                     W, S as in 'combo' (share of profitable months, spread of the profit); the last factor punishes a size < MM_MIN_SIZE USDT per trade.
+        Every trade pays an extra MM_STRESS % (default 0.01, the data is already net of the 0.1% fee) so a basket that only lives on the cost is not chosen.
+        --mm-loss 90 --mm-safety 0.8 --mm-stress 0.01 --mm-dd-fix 1.1 --mm-min-size 100
 Options: --max-members 25 --min-gain 0.01 --min-trades 5 --max-per-file 3 --objective green|sortino|sharpe --max-month-share 0.25
          --tune-weights --jobs 8 --start 2018-01 --end 2026-05 --rebuild
 """
@@ -70,7 +80,8 @@ SESSIONS = {'all': (0, 24), 'asia': (0, 9), 'london': (8, 17), 'ny': (13, 22), '
 FILTERS = ['none', 'both', 'btc', 'coin']
 LEV_K, LEV_CAP, LEV_LOSS_W, LEV_CLIP = 90.0, 100.0, 3.0, 2.0     # objective 'lev' (overridden by --lev-* in main)
 COMBO_WIN_POW = 2.0
-LEV_OBJ = ('lev', 'combo')
+LEV_OBJ = ('lev', 'combo', 'mm')
+MM_LOSS, MM_SAFETY, MM_STRESS, MM_DD_FIX, MM_MIN_SIZE = 90.0, 0.8, 0.01, 1.1, 100.0   # objective 'mm' (overridden by --mm-* in main)
 DAY_STARTS = None                                                # first daily column of every month (set in main)
 
 
@@ -240,12 +251,44 @@ def combo_parts(P):
     return d
 
 
+def mm_parts(P):
+    """objective 'mm'.  P: (n, Td) daily series (stress already subtracted, see apply_mm_stress) -> dict of (n,) arrays: dd (peak-to-trough, whole history),
+    size (USDT per trade), profit (USDT at that size), W, S, share, total, score"""
+    d = lev_detail(P)                                   # pm (monthly profit), total
+    C = np.cumsum(P, axis=1)
+    peak = np.maximum.accumulate(np.maximum(C, 0.0), axis=1)
+    dd = np.maximum((peak - C).max(1) * MM_DD_FIX, 1e-9)
+    tot = d['total']
+    pm = d['pm']
+    d['dd'] = dd
+    d['size'] = 100.0 * MM_SAFETY * MM_LOSS / dd
+    d['profit'] = MM_SAFETY * MM_LOSS * tot / dd
+    share = np.where(tot > 0, pm.max(1) / np.where(tot > 0, tot, 1), 1.0)
+    d['W'] = (pm > 0).sum(1) / pm.shape[1]
+    d['S'] = np.minimum(1.0, CAP / np.maximum(share, 1e-9))
+    d['share'] = share
+    d['vol'] = np.minimum(1.0, d['size'] / MM_MIN_SIZE)
+    d['score'] = np.where(tot > 0, np.maximum((d['W'] ** COMBO_WIN_POW) * d['S'] * d['vol'] * d['profit'], -8.0), -9.0)
+    return d
+
+
+def apply_mm_stress(CF, ns, a):
+    """objective 'mm': every trade pays MM_STRESS % extra.  The caches only hold the daily sums, so the cost of a candidate (trades x MM_STRESS) is spread
+    evenly over the days; the total is exact, the drawdown is hardly touched.  The weight of a member multiplies it later, like the pnl itself."""
+    if a.objective == 'mm' and MM_STRESS > 0:
+        Td = CF['day'].shape[1]
+        CF['day'] = (CF['day'].astype(np.float64) - (MM_STRESS * np.asarray(ns, dtype=np.float64) / Td)[:, None]).astype(np.float32)
+    return CF
+
+
 def score_rows(P, objective):
     """P: (n, T) portfolio monthly series (objective 'lev': (n, Td) DAILY series) -> (n,) scores"""
     if objective == 'lev':
         return lev_score(P)
     if objective == 'combo':
         return combo_parts(P)['score']
+    if objective == 'mm':
+        return mm_parts(P)['score']
     mean = P.mean(1)
     if objective == 'sharpe':
         sd = P.std(1)
@@ -437,6 +480,11 @@ def report(keys, CF, ns, a, idx, sel=None, w=None):
             print(f"   COMBO parts: W (profitable months) {Q['W'][0]*100:.1f}%  ^{COMBO_WIN_POW:g} = {Q['W'][0]**COMBO_WIN_POW:.3f} | "
                   f"S (spread; best month {Q['share'][0]*100:.1f}% of total, cap {CAP*100:.0f}%) = {Q['S'][0]:.3f} | leverage x total = {tot * lev:.0f}"
                   f"  ->  score {Q['score'][0]:.0f}")
+        if a.objective == 'mm':
+            Q = mm_parts(sum(CF['day'][i].astype(np.float64) * w[i] for i in sel)[None, :])
+            print(f"   MM parts: peak-to-trough drawdown (whole history, x{MM_DD_FIX:g}, extra cost {MM_STRESS:g}%/trade) {Q['dd'][0]:.2f} points | size per trade = "
+                  f"{MM_SAFETY:g} x {MM_LOSS:g} / dd = {Q['size'][0]:.0f} USDT | profit at that size {Q['profit'][0]:.0f} USDT | W (profitable months) {Q['W'][0]*100:.1f}% ^{COMBO_WIN_POW:g} = "
+                  f"{Q['W'][0]**COMBO_WIN_POW:.3f} | S (best month {Q['share'][0]*100:.1f}% of total, cap {CAP*100:.0f}%) = {Q['S'][0]:.3f} | size factor {Q['vol'][0]:.2f}  ->  score {Q['score'][0]:.0f}")
         print(f"   months with depth < -1: {(md.depth < -1).sum()} | < -5: {(md.depth < -5).sum()} | worst month profit {md.profit.min():.2f}")
     R.to_csv(os.path.join(a.out, 'filters_compare.csv'))
     pd.DataFrame({f: series[f] for f in FILTERS}, index=idx.astype(str)).to_csv(os.path.join(a.out, 'portfolio_monthly_by_filter.csv'))
@@ -487,6 +535,12 @@ def load_seed(a):
         if m is None:
             sys.exit('polish: selected.csv is not inside the saved results archive')
         return pd.read_csv(io.BytesIO(tf.extractfile(m).read()))
+
+
+def tag_first_round(a):
+    """matrix config (--tag) with --polish whose own result archive does not exist yet -> True (the first round must be a normal search,
+    otherwise polish would start from an unrelated global portfolio)"""
+    return bool(a.tag) and bool(a.repo_dir) and not os.path.isfile(os.path.join(a.repo_dir, tag_result_path(a.tag)))
 
 
 def polish_mode(a, keys, CF, ns, idx):
@@ -682,7 +736,10 @@ def search_mode(a, idx):
     if not keys:
         print('ERROR: no candidates at all', file=sys.stderr)
         sys.exit(4)
-    CF = {f: np.vstack(v) for f, v in mats.items()}
+    CF = apply_mm_stress({f: np.vstack(v) for f, v in mats.items()}, ns, a)
+    if a.polish and tag_first_round(a):
+        print(f'tag "{a.tag}" has no result yet: this first round is a normal search from scratch, the next rounds polish it', flush=True)
+        a.polish = False
     if a.polish:
         return polish_mode(a, keys, CF, np.array(ns), idx)
     report(keys, CF, np.array(ns), a, idx)
@@ -704,11 +761,16 @@ def main():
     ap.add_argument('--max-members', type=int, default=25)
     ap.add_argument('--max-per-file', type=int, default=3)
     ap.add_argument('--min-gain', type=float, default=0.01, help='stop adding when objective gain is below this')
-    ap.add_argument('--objective', choices=['green', 'sortino', 'sharpe', 'lev', 'combo'], default='green',
+    ap.add_argument('--objective', choices=['green', 'sortino', 'sharpe', 'lev', 'combo', 'mm'], default='green',
                     help='green = profitable months - losing months, with a profit-spread penalty (see --max-month-share); '
                          'lev = leverage (LEV_K / worst monthly depth) x spread-aware profit; '
                          'combo = green + lev: (winning months)^p x (profit spread) x (leverage x total profit) (see docstring)')
     ap.add_argument('--combo-win-pow', type=float, default=2.0, help='combo: exponent p of the profitable-months share W')
+    ap.add_argument('--mm-loss', type=float, default=90.0, help='mm: target max drawdown of the own money (USDT)')
+    ap.add_argument('--mm-safety', type=float, default=0.8, help='mm: the drawdown may use this share of --mm-loss')
+    ap.add_argument('--mm-stress', type=float, default=0.01, help='mm: extra cost per trade in percent (the data is already net of the 0.1%% fee)')
+    ap.add_argument('--mm-dd-fix', type=float, default=1.1, help='mm: factor on the daily-netted drawdown (daily netting hides up to ~8%% of the trade-by-trade drawdown)')
+    ap.add_argument('--mm-min-size', type=float, default=100.0, help='mm: wanted minimum size per trade (USDT); smaller sizes are punished')
     ap.add_argument('--lev-k', type=float, default=90.0, help='lev: leverage = lev-k / max monthly depth')
     ap.add_argument('--lev-cap', type=float, default=100.0, help='lev: maximum leverage')
     ap.add_argument('--lev-clip', type=float, default=2.0, help='lev: monthly profit above (lev-clip x median month) does not count')
@@ -735,7 +797,8 @@ def main():
     ap.add_argument('--keep-keys', type=int, default=16, help='plan: how many fee/min-trades/end combinations (params keys) may stay cached side by side')
     ap.add_argument('--max-missing-pct', type=float, default=5.0, help='search: tolerated share of files without cache')
     a = ap.parse_args()
-    global CAP, LEV_K, LEV_CAP, LEV_CLIP, LEV_LOSS_W, COMBO_WIN_POW, DAY_STARTS
+    global CAP, LEV_K, LEV_CAP, LEV_CLIP, LEV_LOSS_W, COMBO_WIN_POW, DAY_STARTS, MM_LOSS, MM_SAFETY, MM_STRESS, MM_DD_FIX, MM_MIN_SIZE
+    MM_LOSS, MM_SAFETY, MM_STRESS, MM_DD_FIX, MM_MIN_SIZE = a.mm_loss, a.mm_safety, a.mm_stress, a.mm_dd_fix, a.mm_min_size
     CAP = a.max_month_share
     LEV_K, LEV_CAP, LEV_CLIP, LEV_LOSS_W = a.lev_k, a.lev_cap, a.lev_clip, a.lev_loss_weight
     COMBO_WIN_POW = a.combo_win_pow
@@ -768,6 +831,7 @@ def main():
         keys, CF, ns = build_candidates(a, idx)
         pickle.dump((keys, CF, ns), open(cache, 'wb'))
     print(f'{len(keys)} candidates, {CF["none"].shape[1]} months')
+    CF = apply_mm_stress(dict(CF), ns, a)
     if a.polish:
         return polish_mode(a, keys, CF, ns, idx)
     report(keys, CF, ns, a, idx)
