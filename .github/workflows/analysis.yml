@@ -21,7 +21,7 @@ on:
         default: ''
       # ---- پارامترهای مخصوص ماژول pool_search (برای بقیه ماژول‌ها نادیده گرفته می‌شوند) ----
       pool_objective:
-        description: '[pool_search] هدف بهینه‌سازی'
+        description: '[pool_search] هدف بهینه‌سازی (mm = مدیریت سرمایه در امتیاز: درصد ماه سود × پراکندگی سود × سود دلاری با حجمی که افت کل را زیر ۹۰ نگه می‌دارد)'
         required: false
         type: choice
         options:
@@ -30,6 +30,7 @@ on:
           - sharpe
           - lev
           - combo
+          - mm
         default: 'green'
       pool_max_members:
         description: '[pool_search] حداکثر تعداد اعضای پرتفوی'
@@ -2299,7 +2300,7 @@ jobs:
             exit 1
           fi
           fail() { echo "❌ پارامتر نامعتبر: $1"; exit 1; }
-          [[ "$POOL_OBJECTIVE" =~ ^(green|sortino|sharpe|lev|combo)$ ]]        || fail "pool_objective=$POOL_OBJECTIVE"
+          [[ "$POOL_OBJECTIVE" =~ ^(green|sortino|sharpe|lev|combo|mm)$ ]]        || fail "pool_objective=$POOL_OBJECTIVE"
           [[ "$POOL_MAX_MEMBERS" =~ ^[0-9]+$ ]]                || fail "pool_max_members=$POOL_MAX_MEMBERS"
           [[ "$POOL_MAX_PER_FILE" =~ ^[0-9]+$ ]]               || fail "pool_max_per_file=$POOL_MAX_PER_FILE"
           [[ "$POOL_MIN_TRADES" =~ ^[0-9]+$ ]]                 || fail "pool_min_trades=$POOL_MIN_TRADES"
@@ -2822,6 +2823,17 @@ jobs:
           done
           echo "✅ pool_search با موفقیت پایان یافت."
 
+      - name: مدیریت سرمایه (حجم، اهرم، سقف پوزیشن، روز تصفیه، ضریب مرحله‌ی دوم) از روی تاریخچه‌ی همین سبد — خطایش نتیجه‌ی جستجو را خراب نمی‌کند
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.CROSS_REPO_TOKEN }}
+          THIRD_REPO: ${{ secrets.THIRD_REPO }}
+          RESULTS_PASSWORD: ${{ secrets.RESULTS_PASSWORD || secrets.DATA_PASSWORD }}
+          MM_CAPITAL: ${{ vars.MM_CAPITAL }}
+          MM_MAX_LOSS: ${{ vars.MM_MAX_LOSS }}
+          MM_WITHDRAW_FRAC: ${{ vars.MM_WITHDRAW_FRAC }}
+        run: bash modules/mm_run.sh /tmp/pool_results
+
       - name: خلاصه نتایج در صفحه‌ی run
         run: |
           {
@@ -2829,6 +2841,7 @@ jobs:
             echo '```'
             sed -n '/caches loaded/,$p' /tmp/pool_results/run.log
             echo '```'
+            if [ -s /tmp/pool_results/mm_summary.txt ]; then echo '```'; cat /tmp/pool_results/mm_summary.txt; echo '```'; fi
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: بسته‌بندی، رمزنگاری و push نتایج + پرچم اتمام به مخزن سوم
@@ -2841,6 +2854,7 @@ jobs:
           # فقط CSVها، coverage و لاگ
           mkdir -p /tmp/pool_search_results
           cp /tmp/pool_results/*.csv /tmp/pool_results/coverage.json /tmp/pool_results/run.log /tmp/pool_search_results/
+          cp /tmp/pool_results/mm_params.json /tmp/pool_results/mm_summary.txt /tmp/pool_search_results/ 2>/dev/null || true
           tar -czf /tmp/pool_search_results.tar.gz -C /tmp pool_search_results
 
           node -e "
@@ -2986,6 +3000,8 @@ jobs:
             /tmp/pool_results/*.csv
             /tmp/pool_results/coverage.json
             /tmp/pool_results/run.log
+            /tmp/pool_results/mm_params.json
+            /tmp/pool_results/mm_summary.txt
           retention-days: 14
           if-no-files-found: warn
 
@@ -3122,7 +3138,7 @@ jobs:
                   "seed": as_str(m["seed"]),
                   "repeat_hours": as_str(m["repeat_hours"]),
               }
-              if r["objective"] not in ("green", "sortino", "sharpe", "lev", "combo"):
+              if r["objective"] not in ("green", "sortino", "sharpe", "lev", "combo", "mm"):
                   fail(f"[{tag}] objective={r['objective']}")
               for k in ("max_members", "max_per_file", "min_trades", "time_budget", "seed"):
                   if not re.fullmatch(r"[0-9]+", r[k]):
@@ -3683,6 +3699,17 @@ jobs:
           done
           echo "✅ pool_search [$POOL_TAG] با موفقیت پایان یافت."
 
+      - name: مدیریت سرمایه (حجم، اهرم، سقف پوزیشن، روز تصفیه، ضریب مرحله‌ی دوم) از روی تاریخچه‌ی همین سبد — خطایش نتیجه‌ی جستجو را خراب نمی‌کند
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.CROSS_REPO_TOKEN }}
+          THIRD_REPO: ${{ secrets.THIRD_REPO }}
+          RESULTS_PASSWORD: ${{ secrets.RESULTS_PASSWORD || secrets.DATA_PASSWORD }}
+          MM_CAPITAL: ${{ vars.MM_CAPITAL }}
+          MM_MAX_LOSS: ${{ vars.MM_MAX_LOSS }}
+          MM_WITHDRAW_FRAC: ${{ vars.MM_WITHDRAW_FRAC }}
+        run: bash modules/mm_run.sh /tmp/pool_results
+
       - name: خلاصه نتایج در صفحه‌ی run
         run: |
           {
@@ -3690,6 +3717,7 @@ jobs:
             echo '```'
             sed -n '/caches loaded/,$p' /tmp/pool_results/run.log
             echo '```'
+            if [ -s /tmp/pool_results/mm_summary.txt ]; then echo '```'; cat /tmp/pool_results/mm_summary.txt; echo '```'; fi
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: بسته‌بندی و رمزنگاری نتیجه (push توسط pm-publish انجام می‌شود)
@@ -3698,6 +3726,7 @@ jobs:
         run: |
           mkdir -p /tmp/pool_search_results /tmp/pm_out
           cp /tmp/pool_results/*.csv /tmp/pool_results/coverage.json /tmp/pool_results/run.log /tmp/pool_search_results/
+          cp /tmp/pool_results/mm_params.json /tmp/pool_results/mm_summary.txt /tmp/pool_search_results/ 2>/dev/null || true
           tar -czf /tmp/pool_search_results.tar.gz -C /tmp pool_search_results
 
           node -e "
@@ -3711,6 +3740,7 @@ jobs:
             fs.writeFileSync('/tmp/pm_out/result.tar.gz.enc', enc);
           "
           cp /tmp/pool_results/*.csv /tmp/pool_results/coverage.json /tmp/pool_results/run.log /tmp/pm_out/
+          cp /tmp/pool_results/mm_params.json /tmp/pool_results/mm_summary.txt /tmp/pm_out/ 2>/dev/null || true
           echo "📦 نتیجه‌ی [$POOL_TAG] آماده‌ی انتشار است."
 
       - name: آپلود نتیجه‌ی این tag
