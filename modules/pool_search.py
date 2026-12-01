@@ -66,6 +66,11 @@ OBJECTIVE 'mm' = the money management IS the score (daily series, no cache chang
                      W, S as in 'combo' (share of profitable months, spread of the profit); the last factor punishes a size < MM_MIN_SIZE USDT per trade.
         Every trade pays an extra MM_STRESS % (default 0.01, the data is already net of the 0.1% fee) so a basket that only lives on the cost is not chosen.
         --mm-loss 90 --mm-safety 0.8 --mm-stress 0.01 --mm-dd-fix 1.1 --mm-min-size 100
+WALK-FORWARD TEST (--wf-end YYYY-MM): the search sees ONLY the history up to that month (months and days after it are cut off the caches that are
+        already built - no new cache is built, so 100 of these runs share one cache).  Used to test the METHOD without look-ahead: for the month
+        after --wf-end, a basket is searched from scratch on the past only and traded for that month (modules/wf_eval.py does the trading part).
+        A candidate must have >= --min-trades distinct exit-days INSIDE the cut history (a lower bound of its trades; the full-history count of the
+        cache would peek into the future).  Combine with --time-budget, --polish (a tag without a saved result starts with a normal search), --tag.
 Options: --max-members 25 --min-gain 0.01 --min-trades 5 --max-per-file 3 --objective green|sortino|sharpe --max-month-share 0.25
          --tune-weights --jobs 8 --start 2018-01 --end 2026-05 --rebuild
 """
@@ -740,6 +745,32 @@ def build_mode(a, idx):
 
 
 # ---------------------------------------------------------------- incremental pipeline: search
+def wf_slice(keys, CF, ns, idx, a):
+    """--wf-end: cut months and days after the month a.wf_end off the candidate matrices (see docstring).  Returns keys, CF, ns, idx."""
+    global DAY_STARTS
+    if not getattr(a, 'wf_end', ''):
+        return keys, CF, ns, idx
+    E = pd.Period(a.wf_end, 'M')
+    k = int((idx <= E).sum())
+    if k < 1:
+        sys.exit(f'--wf-end {a.wf_end} is before the first month of the data ({idx[0]})')
+    if k >= len(idx):
+        print(f'wf: --wf-end {a.wf_end} is the last month of the data - nothing is cut', flush=True)
+        return keys, CF, ns, idx
+    cut = int(DAY_STARTS[k])                                  # number of days in the months before month k
+    CF = {f: (v[:, :cut] if f == 'day' else v[:, :k]) for f, v in CF.items()}
+    idx = idx[:k]
+    DAY_STARTS = DAY_STARTS[:k]
+    nz = (CF['day'] != 0).sum(1)
+    keep = nz >= max(1, a.min_trades)
+    print(f'wf: history cut at {a.wf_end} ({k} months, {cut} days); candidates with >= {max(1, a.min_trades)} exit-days inside it: {int(keep.sum())} of {len(keys)}', flush=True)
+    if keep.sum() == 0:
+        sys.exit('wf: no candidate has enough trades inside the cut history')
+    keys = [kk for kk, ok in zip(keys, keep) if ok]
+    CF = {f: v[keep] for f, v in CF.items()}
+    return keys, CF, nz[keep].astype(np.int64), idx
+
+
 def search_mode(a, idx):
     pl = make_plan(a)
     keys, ns, mats, missing = [], [], {f: [] for f in FILTERS + ['day']}, []
@@ -772,7 +803,8 @@ def search_mode(a, idx):
     if not keys:
         print('ERROR: no candidates at all', file=sys.stderr)
         sys.exit(4)
-    CF = apply_mm_stress({f: np.vstack(v) for f, v in mats.items()}, ns, a)
+    keys, CF, ns, idx = wf_slice(keys, {f: np.vstack(v) for f, v in mats.items()}, np.array(ns), idx, a)
+    CF = apply_mm_stress(CF, ns, a)
     if a.polish and tag_first_round(a):
         print(f'tag "{a.tag}" has no result yet: this first round is a normal search from scratch, the next rounds polish it', flush=True)
         a.polish = False
@@ -816,6 +848,7 @@ def main():
     ap.add_argument('--time-budget', type=float, default=0.0,
                     help='wall-clock budget in minutes for the whole search (first local search + randomized restarts); when it ends the best portfolio so far is returned '
                          'and the next polish round continues from it; 0 = no limit')
+    ap.add_argument('--wf-end', default='', help='walk-forward test: the search sees only the history up to this month (YYYY-MM); see docstring')
     ap.add_argument('--seed', type=int, default=0, help='random seed of the restarts')
     ap.add_argument('--tune-weights', action='store_true')
     ap.add_argument('--rebuild', action='store_true')
@@ -868,7 +901,8 @@ def main():
         keys, CF, ns = build_candidates(a, idx)
         pickle.dump((keys, CF, ns), open(cache, 'wb'))
     print(f'{len(keys)} candidates, {CF["none"].shape[1]} months')
-    CF = apply_mm_stress(dict(CF), ns, a)
+    keys, CF, ns, idx = wf_slice(keys, dict(CF), np.asarray(ns), idx, a)
+    CF = apply_mm_stress(CF, ns, a)
     if a.polish:
         return polish_mode(a, keys, CF, ns, idx)
     report(keys, CF, ns, a, idx)

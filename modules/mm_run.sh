@@ -10,6 +10,7 @@
 #
 # env: GH_TOKEN, THIRD_REPO, RESULTS_PASSWORD  (required)
 #      MM_CLONE_DIR (default /tmp/third_repo)
+#      MM_END (walk-forward: size from the training history only; wins over POOL_END)
 #      POOL_FEE, POOL_END                       (the same values the search used; optional)
 #      MM_CAPITAL (default 200), MM_MAX_LOSS (default 90), MM_WITHDRAW_FRAC (default 0.5)   (GitHub repository variables, optional)
 set +e
@@ -76,7 +77,8 @@ echo "✅ mm: total $(find "$SRC" -name '*.enc' | wc -l) / $(wc -l < /tmp/mm_fil
 ARGS=(--selected "$SEL" --data "$SRC" --password "$RESULTS_PASSWORD" --out "$OUT"
       --capital "${MM_CAPITAL:-200}" --max-loss "${MM_MAX_LOSS:-90}" --withdraw-frac "${MM_WITHDRAW_FRAC:-0.5}")   # no --allow-missing: a basket with missing members must NOT produce mm_params (wrong leverage/size)
 if [ -n "$POOL_FEE" ]; then ARGS+=(--fee "$POOL_FEE"); fi
-if [ -n "$POOL_END" ]; then ARGS+=(--end "$POOL_END"); fi
+END_M="${MM_END:-$POOL_END}"   # walk-forward: the last training month wins
+if [ -n "$END_M" ]; then ARGS+=(--end "$END_M"); fi
 python -u "$HERE/money_management.py" "${ARGS[@]}" 2>&1 | tee "$OUT/mm_run.log"
 if [ "${PIPESTATUS[0]}" -ne 0 ]; then echo "⚠️ mm: money_management failed (the search results are not affected)"; fi
 exit 0
