@@ -311,9 +311,11 @@ def score_rows(P, objective):
     return (pos - neg) + 2 * T - pen + tie
 
 
-def search(C, keys, a, init=None, init_w=None, X=None, kick=0, rng=None, rand_top=30):
+def search(C, keys, a, init=None, init_w=None, X=None, kick=0, rng=None, rand_top=30, t_end=None):
     """init: indices of an existing portfolio to continue from (polish); init_w: {index: weight} of those members.
-    Members keep their weight, newly added / replacing candidates get weight 1.0. The result is never worse than init."""
+    Members keep their weight, newly added / replacing candidates get weight 1.0. The result is never worse than init.
+    t_end: epoch seconds. When it passes, the search stops at once and returns the best portfolio found so far (every step only ever
+    improves the score, so a portfolio cut short is valid and the next polish round simply continues from it)."""
     X = C.astype(np.float64) if X is None else X
     n = len(keys)
     fk = np.array([hash(k[:3]) for k in keys])          # (file, coin, direction)
@@ -322,6 +324,11 @@ def search(C, keys, a, init=None, init_w=None, X=None, kick=0, rng=None, rand_to
     sel = list(init or [])
     cur = sum((X[i] * wt[i] for i in sel), np.zeros(X.shape[1]))
     best = score_rows(cur[None, :], a.objective)[0] if sel else -9
+    verbose = rng is None                                # only the main search logs progress (not the random restarts)
+    t0 = time.time()
+
+    def expired():
+        return t_end is not None and time.time() >= t_end
 
     def allowed(excl=None):
         ok = np.ones(n, bool)
@@ -344,6 +351,11 @@ def search(C, keys, a, init=None, init_w=None, X=None, kick=0, rng=None, rand_to
 
     step = 0
     while len(sel) < a.max_members:                       # forward selection
+        if expired():
+            if verbose:
+                print(f'  time budget reached during forward selection: {len(sel)} members, score {best:.4f} '
+                      f'- the next round continues from here', flush=True)
+            return sel, wt
         sc = scores(cur, allowed())
         if kick and step < kick and rng is not None:      # randomized start (multi-start): pick among the top candidates
             top = np.argsort(sc)[-rand_top:]
@@ -357,29 +369,54 @@ def search(C, keys, a, init=None, init_w=None, X=None, kick=0, rng=None, rand_to
                 break
         step += 1
         sel.append(j); wt[j] = 1.0; cur = cur + X[j]; best = sc[j]
-    improved = True                                       # refinement: remove / replace
-    while improved:
-        improved = False
-        for pos in range(len(sel)):
-            i = sel[pos]
-            base = cur - X[i] * wt[i]
-            sc = scores(base, allowed(excl=i))
-            j = int(np.argmax(sc))
-            rem = score_rows(base[None, :], a.objective)[0] if len(sel) > 1 else -9
-            if rem >= best + 1e-9 and rem >= sc[j]:        # removing is better
-                sel.pop(pos); wt.pop(i, None); cur = base; best = rem; improved = True; break
-            if j != i and sc[j] > best + 1e-6:             # replacing is better
-                wt.pop(i, None); wt[j] = 1.0; sel[pos] = j; cur = base + X[j]; best = sc[j]; improved = True; break
+        if verbose and len(sel) % 10 == 0:
+            print(f'  forward: {len(sel)}/{a.max_members} members, score {best:.4f}, {int(time.time() - t0)}s', flush=True)
+
+    # refinement: remove / replace. One cyclic pass over the members; a change does NOT restart the pass from member 0
+    # (that made every improvement cost a whole new pass and starved the later members); it stops after a full pass without any change.
+    # start of the pass: rotated by --seed (every round of a repeating polish has another seed), so when the budget is shorter than one full pass
+    # the rounds still cover all members instead of re-checking the first ones every time
+    pos = int(np.random.default_rng(a.seed).integers(len(sel))) if (sel and verbose and a.seed) else 0
+    idle = 0
+    while sel and idle < len(sel):
+        if expired():
+            if verbose:
+                print(f'  time budget reached during refinement: {len(sel)} members, score {best:.4f} '
+                      f'- the next round continues from here', flush=True)
+            break
+        pos %= len(sel)
+        i = sel[pos]
+        base = cur - X[i] * wt[i]
+        sc = scores(base, allowed(excl=i))
+        j = int(np.argmax(sc))
+        rem = score_rows(base[None, :], a.objective)[0] if len(sel) > 1 else -9
+        if rem >= best + 1e-9 and rem >= sc[j]:            # removing is better
+            sel.pop(pos); wt.pop(i, None); cur = base; best = rem; idle = 0
+            continue                                       # the next member slid into this position
+        if j != i and sc[j] > best + 1e-6:                 # replacing is better
+            wt.pop(i, None); wt[j] = 1.0; sel[pos] = j; cur = base + X[j]; best = sc[j]; idle = 0
+        else:
+            idle += 1
+        pos += 1
     return sel, wt
 
 
 def search_multi(C, keys, a, init=None, init_w=None):
-    """search() once (deterministic local optimum), then - while --time-budget minutes remain - iterated local search:
-    drop a few random members, force 1-3 random picks from the top candidates, re-run forward selection + refinement,
-    keep the result only if it beats the best so far. Never worse than the plain search()."""
+    """search() with a wall-clock budget of --time-budget minutes that covers EVERYTHING (the first local search and the restarts).
+    - the first search() continues from init (polish) or starts from scratch; if the budget ends before it converges, the portfolio found so
+      far is returned (always valid, never worse than init) and the next polish round continues from it - this is how a big portfolio is
+      built incrementally over several short runs;
+    - if the first search converges early, the remaining time is used for iterated local search: drop a few random members, force 1-3 random
+      picks from the top candidates, re-run forward selection + refinement, keep the result only if it beats the best so far.
+    --time-budget 0 = no limit (old behaviour: run the first search to its end, no restarts)."""
     X = C.astype(np.float64)
-    sel, wt = search(C, keys, a, init, init_w, X=X)
-    if a.time_budget <= 0:
+    t_end = time.time() + a.time_budget * 60 if a.time_budget > 0 else None
+    sel, wt = search(C, keys, a, init, init_w, X=X, t_end=t_end)
+    if t_end is None:
+        return sel, wt
+    if time.time() >= t_end:
+        print(f'multi-start: the {a.time_budget:g} min budget ended inside the first search (portfolio not yet at a local optimum; '
+              f'it is saved and the next round continues)', flush=True)
         return sel, wt
     rng = np.random.default_rng(a.seed)
 
@@ -387,8 +424,7 @@ def search_multi(C, keys, a, init=None, init_w=None):
         return float(score_rows(sum(X[i] * w[i] for i in s)[None, :], a.objective)[0])
 
     best_sel, best_w, best_s = list(sel), dict(wt), val(sel, wt)
-    t_end = time.time() + a.time_budget * 60
-    print(f'multi-start: first local optimum {best_s:.4f} ({len(best_sel)} members), searching {a.time_budget} min for better ...', flush=True)
+    print(f'multi-start: first local optimum {best_s:.4f} ({len(best_sel)} members), searching {int(t_end - time.time())}s more for better ...', flush=True)
     it = fails = 0
     while time.time() < t_end:
         it += 1
@@ -397,11 +433,11 @@ def search_multi(C, keys, a, init=None, init_w=None):
         order = [int(i) for i in rng.permutation(best_sel)]
         keep = order[k:]
         s2, w2 = search(C, keys, a, init=keep or None, init_w={i: best_w[i] for i in keep}, X=X,
-                        kick=int(rng.integers(1, 4)), rng=rng, rand_top=int(rng.choice([10, 30, 100])))
+                        kick=int(rng.integers(1, 4)), rng=rng, rand_top=int(rng.choice([10, 30, 100])), t_end=t_end)
         v = val(s2, w2)
         if v > best_s + 1e-9:
             best_sel, best_w, best_s, fails = s2, w2, v, 0
-            print(f'  [{it}] improved -> {v:.4f} ({len(s2)} members, {int(t_end - time.time())}s left)', flush=True)
+            print(f'  [{it}] improved -> {v:.4f} ({len(s2)} members, {max(0, int(t_end - time.time()))}s left)', flush=True)
         else:
             fails += 1
     print(f'multi-start done: {it} restarts, best {best_s:.4f}', flush=True)
@@ -778,7 +814,8 @@ def main():
     ap.add_argument('--max-month-share', type=float, default=0.25,
                     help='green objective: best month should not exceed this share of the total profit')
     ap.add_argument('--time-budget', type=float, default=0.0,
-                    help='minutes of extra randomized restarts (iterated local search) after the first local optimum; 0 = off')
+                    help='wall-clock budget in minutes for the whole search (first local search + randomized restarts); when it ends the best portfolio so far is returned '
+                         'and the next polish round continues from it; 0 = no limit')
     ap.add_argument('--seed', type=int, default=0, help='random seed of the restarts')
     ap.add_argument('--tune-weights', action='store_true')
     ap.add_argument('--rebuild', action='store_true')
