@@ -12,280 +12,112 @@
   },
   "configs": [
     {
-      "tag": "c_m50_f3_t5",
+      "tag": "c_m50_f7_t5",
       "max_members": 50,
-      "max_per_file": 3,
+      "max_per_file": 7,
       "min_trades": 5,
       "seed": 0
     },
     {
-      "tag": "c_m50_f3_t50",
+      "tag": "c_m50_f7_t50",
       "max_members": 50,
-      "max_per_file": 3,
+      "max_per_file": 7,
       "min_trades": 50,
       "seed": 1
     },
     {
-      "tag": "c_m50_f3_t100",
+      "tag": "c_m50_f7_t100",
       "max_members": 50,
-      "max_per_file": 3,
+      "max_per_file": 7,
       "min_trades": 100,
       "seed": 2
     },
     {
-      "tag": "c_m50_f5_t5",
-      "max_members": 50,
-      "max_per_file": 5,
+      "tag": "c_m100_f7_t5",
+      "max_members": 100,
+      "max_per_file": 7,
       "min_trades": 5,
       "seed": 3
     },
     {
-      "tag": "c_m50_f5_t50",
-      "max_members": 50,
-      "max_per_file": 5,
+      "tag": "c_m100_f7_t50",
+      "max_members": 100,
+      "max_per_file": 7,
       "min_trades": 50,
       "seed": 4
     },
     {
-      "tag": "c_m50_f5_t100",
-      "max_members": 50,
-      "max_per_file": 5,
+      "tag": "c_m100_f7_t100",
+      "max_members": 100,
+      "max_per_file": 7,
       "min_trades": 100,
       "seed": 5
     },
     {
-      "tag": "c_m50_f10_t5",
-      "max_members": 50,
-      "max_per_file": 10,
+      "tag": "c_m200_f7_t5",
+      "max_members": 200,
+      "max_per_file": 7,
       "min_trades": 5,
       "seed": 6
     },
     {
-      "tag": "c_m50_f10_t50",
-      "max_members": 50,
-      "max_per_file": 10,
+      "tag": "c_m200_f7_t50",
+      "max_members": 200,
+      "max_per_file": 7,
       "min_trades": 50,
       "seed": 7
     },
     {
-      "tag": "c_m50_f10_t100",
-      "max_members": 50,
-      "max_per_file": 10,
+      "tag": "c_m200_f7_t100",
+      "max_members": 200,
+      "max_per_file": 7,
       "min_trades": 100,
       "seed": 8
     },
     {
-      "tag": "c_m100_f3_t5",
-      "max_members": 100,
-      "max_per_file": 3,
+      "tag": "c_m400_f7_t5",
+      "max_members": 400,
+      "max_per_file": 7,
       "min_trades": 5,
       "seed": 9
     },
     {
-      "tag": "c_m100_f3_t50",
-      "max_members": 100,
-      "max_per_file": 3,
+      "tag": "c_m400_f7_t50",
+      "max_members": 400,
+      "max_per_file": 7,
       "min_trades": 50,
       "seed": 10
     },
     {
-      "tag": "c_m100_f3_t100",
-      "max_members": 100,
-      "max_per_file": 3,
+      "tag": "c_m400_f7_t100",
+      "max_members": 400,
+      "max_per_file": 7,
       "min_trades": 100,
       "seed": 11
     },
     {
-      "tag": "c_m100_f5_t5",
-      "max_members": 100,
-      "max_per_file": 5,
+      "tag": "c_m200_f7_t5_nw",
+      "max_members": 200,
+      "max_per_file": 7,
       "min_trades": 5,
+      "tune_weights": false,
       "seed": 12
     },
     {
-      "tag": "c_m100_f5_t50",
-      "max_members": 100,
-      "max_per_file": 5,
-      "min_trades": 50,
+      "tag": "c_m400_f7_t100_nw",
+      "max_members": 400,
+      "max_per_file": 7,
+      "min_trades": 100,
+      "tune_weights": false,
       "seed": 13
     },
     {
-      "tag": "c_m100_f5_t100",
+      "tag": "c_m100_f7_t50_nw",
       "max_members": 100,
-      "max_per_file": 5,
-      "min_trades": 100,
+      "max_per_file": 7,
+      "min_trades": 50,
+      "tune_weights": false,
       "seed": 14
-    },
-    {
-      "tag": "c_m100_f10_t5",
-      "max_members": 100,
-      "max_per_file": 10,
-      "min_trades": 5,
-      "seed": 15
-    },
-    {
-      "tag": "c_m100_f10_t50",
-      "max_members": 100,
-      "max_per_file": 10,
-      "min_trades": 50,
-      "seed": 16
-    },
-    {
-      "tag": "c_m100_f10_t100",
-      "max_members": 100,
-      "max_per_file": 10,
-      "min_trades": 100,
-      "seed": 17
-    },
-    {
-      "tag": "c_m200_f3_t5",
-      "max_members": 200,
-      "max_per_file": 3,
-      "min_trades": 5,
-      "seed": 18
-    },
-    {
-      "tag": "c_m200_f3_t50",
-      "max_members": 200,
-      "max_per_file": 3,
-      "min_trades": 50,
-      "seed": 19
-    },
-    {
-      "tag": "c_m200_f3_t100",
-      "max_members": 200,
-      "max_per_file": 3,
-      "min_trades": 100,
-      "seed": 20
-    },
-    {
-      "tag": "c_m200_f5_t5",
-      "max_members": 200,
-      "max_per_file": 5,
-      "min_trades": 5,
-      "seed": 21
-    },
-    {
-      "tag": "c_m200_f5_t50",
-      "max_members": 200,
-      "max_per_file": 5,
-      "min_trades": 50,
-      "seed": 22
-    },
-    {
-      "tag": "c_m200_f5_t100",
-      "max_members": 200,
-      "max_per_file": 5,
-      "min_trades": 100,
-      "seed": 23
-    },
-    {
-      "tag": "c_m200_f10_t5",
-      "max_members": 200,
-      "max_per_file": 10,
-      "min_trades": 5,
-      "seed": 24
-    },
-    {
-      "tag": "c_m200_f10_t50",
-      "max_members": 200,
-      "max_per_file": 10,
-      "min_trades": 50,
-      "seed": 25
-    },
-    {
-      "tag": "c_m200_f10_t100",
-      "max_members": 200,
-      "max_per_file": 10,
-      "min_trades": 100,
-      "seed": 26
-    },
-    {
-      "tag": "c_m400_f3_t5",
-      "max_members": 400,
-      "max_per_file": 3,
-      "min_trades": 5,
-      "seed": 27
-    },
-    {
-      "tag": "c_m400_f3_t50",
-      "max_members": 400,
-      "max_per_file": 3,
-      "min_trades": 50,
-      "seed": 28
-    },
-    {
-      "tag": "c_m400_f3_t100",
-      "max_members": 400,
-      "max_per_file": 3,
-      "min_trades": 100,
-      "seed": 29
-    },
-    {
-      "tag": "c_m400_f5_t5",
-      "max_members": 400,
-      "max_per_file": 5,
-      "min_trades": 5,
-      "seed": 30
-    },
-    {
-      "tag": "c_m400_f5_t50",
-      "max_members": 400,
-      "max_per_file": 5,
-      "min_trades": 50,
-      "seed": 31
-    },
-    {
-      "tag": "c_m400_f5_t100",
-      "max_members": 400,
-      "max_per_file": 5,
-      "min_trades": 100,
-      "seed": 32
-    },
-    {
-      "tag": "c_m400_f10_t5",
-      "max_members": 400,
-      "max_per_file": 10,
-      "min_trades": 5,
-      "seed": 33
-    },
-    {
-      "tag": "c_m400_f10_t50",
-      "max_members": 400,
-      "max_per_file": 10,
-      "min_trades": 50,
-      "seed": 34
-    },
-    {
-      "tag": "c_m400_f10_t100",
-      "max_members": 400,
-      "max_per_file": 10,
-      "min_trades": 100,
-      "seed": 35
-    },
-    {
-      "tag": "c_m200_f5_t5_nw",
-      "max_members": 200,
-      "max_per_file": 5,
-      "min_trades": 5,
-      "tune_weights": false,
-      "seed": 36
-    },
-    {
-      "tag": "c_m400_f5_t100_nw",
-      "max_members": 400,
-      "max_per_file": 5,
-      "min_trades": 100,
-      "tune_weights": false,
-      "seed": 37
-    },
-    {
-      "tag": "c_m100_f5_t50_nw",
-      "max_members": 100,
-      "max_per_file": 5,
-      "min_trades": 50,
-      "tune_weights": false,
-      "seed": 38
     }
   ]
 }
