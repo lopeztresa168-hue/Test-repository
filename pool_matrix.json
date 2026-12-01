@@ -7,7 +7,7 @@
   "end": "",
   "time_budget": 30,
   "seed": 0,
-  "repeat": false,
+  "repeat": true,
   "repeat_hours": 0
  },
  "configs": [
