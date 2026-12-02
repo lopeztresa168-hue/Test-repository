@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       analysis_module:
-        description: 'نام ماژول (fixed_batch | golden | portfolios | correlation | pool_search | pool_matrix | walkforward_matrices). برای آزمایش walk-forward: walkforward_matrices یا walkforward_matrices:A_D / :B / :C / :E (فایل pool_matrix_<نام>.json از پوشه‌ی walkforward_matrices/؛ بدون نام = test)'
+        description: 'نام ماژول (fixed_batch | golden | portfolios | correlation | pool_search | pool_matrix | walkforward_matrices). walk-forward: «walkforward_matrices» بدون نام = همه‌ی فایل‌های pool_matrix_*.json پوشه‌ی walkforward_matrices/ را یکی‌یکی و خودکار اجرا می‌کند (فایل‌های انجام‌شده در walkforward_done/ مخزن سوم ثبت می‌شوند و رد می‌شوند). walkforward_matrices:NAME (مثلاً :B یا :test) فقط همان یک فایل را اجرا می‌کند'
         required: true
         default: ''
       chunk_start:
@@ -90,6 +90,10 @@ on:
         default: false
       pool_tag:
         description: '[pool_search] نام یک تنظیمات ماتریکس (توسط pool_matrix.yml پر می‌شود). با tag: هر تنظیمات در صف مستقل اجرا می‌شود، نتیجه‌اش در analysis_results/pool_matrix/<tag>.tar.gz.enc ذخیره می‌شود، polish از نتیجه‌ی همان tag ادامه می‌دهد، و پرچم اتمام/loop دست نمی‌خورد. خالی = رفتار قبلی'
+        required: false
+        default: ''
+      wf_chain:
+        description: '[walkforward_matrices] داخلی (توسط خود workflow پر می‌شود): 1 = بعد از تمام شدن این فایل، فایل بعدی خودکار اجرا شود. دستی پر نکن'
         required: false
         default: ''
       pool_matrix_tags:
@@ -3027,6 +3031,9 @@ jobs:
       configs: ${{ steps.cfg.outputs.configs }}
       combos: ${{ steps.cfg.outputs.combos }}
       count: ${{ steps.cfg.outputs.count }}
+      resolved_module: ${{ steps.cfg.outputs.resolved_module }}
+      chain: ${{ steps.cfg.outputs.chain }}
+      all_files: ${{ steps.cfg.outputs.all_files }}
     steps:
       - name: 1. Checkout مخزن اصلی
         uses: actions/checkout@v5
@@ -3054,9 +3061,22 @@ jobs:
           fi
           echo "✅ interrupt.flag یافت نشد — ادامه."
 
+      - name: 3b. فهرست فایل‌های walk-forward انجام‌شده (walkforward_done/ در مخزن سوم)
+        env:
+          GH_TOKEN: ${{ secrets.CROSS_REPO_TOKEN }}
+          THIRD_REPO: ${{ secrets.THIRD_REPO }}
+        run: |
+          : > /tmp/wf_done.txt
+          curl -s -H "Authorization: token $GH_TOKEN" \
+            "https://api.github.com/repos/$THIRD_REPO/contents/walkforward_done" \
+            | jq -r 'if type=="array" then .[].name else empty end' \
+            | sed -n 's/\.json$//p' > /tmp/wf_done.txt || true
+          echo "✅ فایل‌های walk-forward انجام‌شده: $(tr '\n' ' ' < /tmp/wf_done.txt)"
+
       - name: 4. خواندن و اعتبارسنجی pool_matrix.json
         id: cfg
         env:
+          WF_CHAIN: ${{ inputs.wf_chain }}
           POOL_MATRIX_TAGS: ${{ inputs.pool_matrix_tags }}
           POOL_SEED_OFFSET: ${{ inputs.pool_seed }}
           POOL_MODULE: ${{ inputs.analysis_module }}
@@ -3073,6 +3093,24 @@ jobs:
                         ".github/workflows/pool_matrix.json", "config/pool_matrix.json"]
           path = next((p for p in CANDIDATES if os.path.isfile(p)), None)
           mod = os.environ.get("POOL_MODULE", "")
+          chain = os.environ.get("WF_CHAIN", "").strip() == "1"
+          wf_names = []
+          if mod.startswith("walkforward_matrices"):
+              wf_names = sorted(n for n in (re.sub(r"^pool_matrix_|\.json$", "", os.path.basename(q))
+                                            for q in glob.glob("walkforward_matrices/pool_matrix_*.json"))
+                                if re.fullmatch(r"[A-Za-z0-9_]{1,20}", n))
+          if mod == "walkforward_matrices":
+              # بدون نام: اولین فایلی که هنوز انجام نشده؛ بعد از اتمام، فایل بعدی خودکار اجرا می‌شود
+              if not wf_names:
+                  fail("هیچ فایل walkforward_matrices/pool_matrix_*.json یافت نشد.")
+              done = set(open("/tmp/wf_done.txt", encoding="utf-8").read().split())
+              todo = [n for n in wf_names if n not in done]
+              print(f"📚 فایل‌ها: {', '.join(wf_names)} | انجام‌شده: {', '.join(sorted(done)) or '-'}")
+              if not todo:
+                  fail("همه‌ی فایل‌های walkforward_matrices قبلاً انجام شده‌اند. برای اجرای دوباره‌ی یکی، فایل walkforward_done/<نام>.json را از مخزن سوم پاک کن یا walkforward_matrices:<نام> را اجرا کن.")
+              mod = f"walkforward_matrices:{todo[0]}"
+              chain = True
+              print(f"▶️ فایل این اجرا: {todo[0]} (باقی‌مانده بعد از آن: {len(todo) - 1})")
           if mod.startswith("walkforward_matrices"):
               # walkforward_matrices[:NAME] -> walkforward_matrices/pool_matrix_<NAME>.json   (بدون NAME = test)
               nm = mod.split(":", 1)[1].strip() if ":" in mod else "test"
@@ -3222,6 +3260,9 @@ jobs:
               out.write(f"configs={dump(configs)}\n")
               out.write(f"combos={dump(combo_list)}\n")
               out.write(f"count={len(configs)}\n")
+              out.write(f"resolved_module={mod}\n")
+              out.write(f"chain={'1' if chain else ''}\n")
+              out.write(f"all_files={','.join(wf_names)}\n")
 
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as sm:
               sm.write(f"## pool_matrix — {len(configs)} تنظیمات / {len(combo_list)} ترکیب کش\n\n")
@@ -3607,7 +3648,7 @@ jobs:
           fi
 
   pm-continue:
-    needs: [pm-collect]
+    needs: [pm-config, pm-collect]
     runs-on: ubuntu-latest
     if: ${{ needs.pm-collect.result == 'success' && needs.pm-collect.outputs.blocking != '0' && needs.pm-collect.outputs.blocking != '' }}
     steps:
@@ -3618,7 +3659,8 @@ jobs:
           POOL_SEED: ${{ inputs.pool_seed }}
         run: |
           echo "🔁 هنوز ${{ needs.pm-collect.outputs.blocking }} فایل پردازش‌نشده مانده — اجرای بعدی pool_matrix..."
-          ARGS=(-f analysis_module="${{ inputs.analysis_module }}" -f pool_seed="${POOL_SEED:-0}")
+          ARGS=(-f analysis_module="${{ needs.pm-config.outputs.resolved_module }}" -f pool_seed="${POOL_SEED:-0}")
+          if [ "${{ needs.pm-config.outputs.chain }}" = "1" ]; then ARGS+=(-f wf_chain=1); fi
           if [ -n "$POOL_MATRIX_TAGS" ]; then ARGS+=(-f pool_matrix_tags="$POOL_MATRIX_TAGS"); fi
           for attempt in 1 2 3; do
             if gh workflow run analysis.yml --repo "${{ github.repository }}" --ref "${{ github.ref_name }}" "${ARGS[@]}" 2>&1; then
@@ -3816,7 +3858,7 @@ jobs:
           git clone --depth=1 --filter=blob:none --sparse \
             "https://x-access-token:${GH_TOKEN}@github.com/${THIRD_REPO}.git" /tmp/third_repo
           cd /tmp/third_repo
-          git sparse-checkout set analysis_results
+          git sparse-checkout set analysis_results walkforward_done
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
 
@@ -3903,7 +3945,8 @@ jobs:
           TAGS=$(cat /tmp/pm_next_tags.txt)
           if [ -z "$TAGS" ]; then echo "ℹ️ هیچ tagی برای دور بعد نمانده."; exit 0; fi
           NEXT_SEED=$(( ${SEED_OFFSET:-0} + 1 ))
-          ARGS=(-f analysis_module="${{ inputs.analysis_module }}" -f pool_matrix_tags="$TAGS" -f pool_seed="$NEXT_SEED")
+          ARGS=(-f analysis_module="${{ needs.pm-config.outputs.resolved_module }}" -f pool_matrix_tags="$TAGS" -f pool_seed="$NEXT_SEED")
+          if [ "${{ needs.pm-config.outputs.chain }}" = "1" ]; then ARGS+=(-f wf_chain=1); fi
           for attempt in 1 2 3; do
             if gh workflow run analysis.yml --repo "${{ github.repository }}" --ref "${{ github.ref_name }}" "${ARGS[@]}" 2>&1; then
               echo "🔁 دور بعدی ثبت شد: $(echo "$TAGS" | tr ',' '\n' | wc -l) tag، seed=${NEXT_SEED}."
@@ -3913,6 +3956,78 @@ jobs:
           done
           echo "❌ ثبت دور بعدی ناموفق بود."
           exit 1
+
+      - name: ثبت فایل walk-forward انجام‌شده + اجرای خودکار فایل بعدی
+        if: ${{ always() && steps.publish.outcome == 'success' && startsWith(needs.pm-config.outputs.resolved_module, 'walkforward_matrices:') }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CROSS_TOKEN: ${{ secrets.CROSS_REPO_TOKEN }}
+          THIRD_REPO: ${{ secrets.THIRD_REPO }}
+          OK_TAGS: ${{ steps.publish.outputs.ok_tags }}
+          RESOLVED: ${{ needs.pm-config.outputs.resolved_module }}
+          CHAIN: ${{ needs.pm-config.outputs.chain }}
+          ALL_FILES: ${{ needs.pm-config.outputs.all_files }}
+        run: |
+          NAME="${RESOLVED#walkforward_matrices:}"
+          RC=0
+          python3 - <<'PY' || RC=$?
+          import json, os, sys
+          configs = json.loads(os.environ["CONFIGS"])
+          ok = set(os.environ.get("OK_TAGS", "").split())
+          bad = [c["tag"] for c in configs if c["tag"] not in ok]
+          if bad:
+              print(f"⏸️ {len(bad)} tag ناموفق ({', '.join(bad[:5])}...) — فایل «انجام‌شده» ثبت نمی‌شود؛ با اجرای دوباره از همین فایل ادامه می‌دهد.")
+              sys.exit(3)
+          rep = [c for c in configs if c["polish"] and c["repeat"] and int(c["time_budget"]) > 0]
+          nxt = "/tmp/pm_next_tags.txt"
+          if rep and (not os.path.isfile(nxt) or open(nxt, encoding="utf-8").read().strip()):
+              print("⏸️ دورهای تکرار هنوز ادامه دارد — فایل بعد از آخرین دور «انجام‌شده» ثبت می‌شود.")
+              sys.exit(3)
+          PY
+          if [ "$RC" -ne 0 ]; then exit 0; fi
+
+          cd /tmp/third_repo
+          mkdir -p walkforward_done
+          for attempt in $(seq 1 10); do
+            git pull --rebase -q || true
+            mkdir -p walkforward_done
+            printf '{"file":"pool_matrix_%s.json","module":"%s","run_id":"%s","run_url":"%s/%s/actions/runs/%s","finished_utc":"%s","configs_ok":%s}\n' \
+              "$NAME" "$RESOLVED" "$RUN_ID" "${{ github.server_url }}" "${{ github.repository }}" "$RUN_ID" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(echo $OK_TAGS | wc -w)" \
+              > "walkforward_done/${NAME}.json"
+            {
+              echo "# walk-forward — فایل‌های انجام‌شده"
+              echo
+              for f in walkforward_done/*.json; do
+                [ -f "$f" ] || continue
+                echo "- $(jq -r '.file + "  —  " + .finished_utc + "  (" + (.configs_ok|tostring) + " config)  " + .run_url' "$f")"
+              done
+            } > walkforward_done/DONE.md
+            git add --sparse -f walkforward_done
+            if git diff --cached --quiet; then break; fi
+            git commit -q -m "walkforward_done: ${NAME} (run ${RUN_ID})"
+            if git push -q; then echo "✅ ثبت شد: walkforward_done/${NAME}.json"; break; fi
+            sleep $(( (RANDOM % 10) + 3 ))
+          done
+          cat walkforward_done/DONE.md
+
+          # فایل بعدی (فقط وقتی با «walkforward_matrices» بدون نام شروع شده)
+          if [ "$CHAIN" != "1" ]; then echo "ℹ️ اجرای تک‌فایلی بود — فایل بعدی شروع نمی‌شود."; exit 0; fi
+          if GH_TOKEN="$CROSS_TOKEN" gh api "repos/$THIRD_REPO/contents/interrupt.flag" >/dev/null 2>&1; then
+            echo "🛑 interrupt.flag هست — فایل بعدی شروع نمی‌شود."; exit 0
+          fi
+          NEXT=""
+          for n in $(echo "$ALL_FILES" | tr ',' ' '); do
+            [ -f "walkforward_done/${n}.json" ] || { NEXT="$n"; break; }
+          done
+          if [ -z "$NEXT" ]; then echo "🎉 همه‌ی فایل‌های walkforward_matrices انجام شد."; exit 0; fi
+          for attempt in 1 2 3; do
+            if gh workflow run analysis.yml --repo "${{ github.repository }}" --ref "${{ github.ref_name }}" \
+                 -f analysis_module=walkforward_matrices -f wf_chain=1 -f pool_seed=0 2>&1; then
+              echo "🔁 فایل بعدی ثبت شد: ${NEXT}"; exit 0
+            fi
+            sleep 5
+          done
+          echo "❌ ثبت فایل بعدی ناموفق بود."; exit 1
 
       - name: گزارش tagهای ناموفق
         if: always()
