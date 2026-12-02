@@ -1,0 +1,41 @@
+{
+ "defaults": {
+  "objective": "combo",
+  "fee": 0,
+  "tune_weights": true,
+  "polish": true,
+  "end": "",
+  "time_budget": 10.0,
+  "seed": 0,
+  "repeat": false,
+  "repeat_hours": 0
+ },
+ "configs": [
+  {
+   "tag": "wars50_1_5_202401",
+   "max_members": 50,
+   "max_per_file": 1,
+   "min_trades": 5,
+   "wf_end": "2023-12",
+   "seed": 71,
+   "unit": "strat",
+   "coins": "",
+   "baseline": "",
+   "regime_mode": "same",
+   "time_budget": 2
+  },
+  {
+   "tag": "wdrs50_5_5_202401",
+   "max_members": 50,
+   "max_per_file": 5,
+   "min_trades": 5,
+   "wf_end": "2023-12",
+   "seed": 71,
+   "unit": "strat_coin",
+   "coins": "",
+   "baseline": "",
+   "regime_mode": "same",
+   "time_budget": 2
+  }
+ ]
+}
