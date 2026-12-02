@@ -61,7 +61,10 @@ def load_trades(sel, data, password, fee, start, end):
         if r.file not in raw:
             continue
         t = raw[r.file]
-        t = t[(t.coin == str(r.coin)) & (t.type == r.direction)]
+        if str(r.coin) != '*':                       # '*' = every coin / both directions (coarse candidates of pool_search --unit)
+            t = t[t.coin == str(r.coin)]
+        if str(r.direction) != '*':
+            t = t[t.type == r.direction]
         a, b = SESSIONS[r.session]
         t = t[(t.en.dt.hour >= a) & (t.en.dt.hour < b)]
         t = t[(t.ex >= t0) & (t.ex <= t1)]

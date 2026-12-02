@@ -66,6 +66,8 @@ OBJECTIVE 'mm' = the money management IS the score (daily series, no cache chang
                      W, S as in 'combo' (share of profitable months, spread of the profit); the last factor punishes a size < MM_MIN_SIZE USDT per trade.
         Every trade pays an extra MM_STRESS % (default 0.01, the data is already net of the 0.1% fee) so a basket that only lives on the cost is not chosen.
         --mm-loss 90 --mm-safety 0.8 --mm-stress 0.01 --mm-dd-fix 1.1 --mm-min-size 100
+CANDIDATE POOL (--unit full|strat|strat_coin|strat_sess, --coins BTC,ETH,..): a coarser candidate = a whole strategy (all coins / sessions), a strategy on one coin,
+        or a strategy in one session; with --coins one separate basket per coin.  The caches are the same, the fine candidates are only added up (see unit_pools).
 WALK-FORWARD TEST (--wf-end YYYY-MM): the search sees ONLY the history up to that month (months and days after it are cut off the caches that are
         already built - no new cache is built, so 100 of these runs share one cache).  Used to test the METHOD without look-ahead: for the month
         after --wf-end, a basket is searched from scratch on the past only and traded for that month (modules/wf_eval.py does the trading part).
@@ -771,6 +773,101 @@ def wf_slice(keys, CF, ns, idx, a):
     return keys, CF, nz[keep].astype(np.int64), idx
 
 
+# ---------------------------------------------------------------- candidate POOL definition (--unit / --coins)
+UNITS = ('full', 'strat', 'strat_coin', 'strat_sess')
+
+
+def unit_pools(keys, CF, ns, a):
+    """--unit changes ONLY what a candidate (a member of a basket) is; the search itself is unchanged.  The caches are not rebuilt: the monthly and daily
+    series are sums, so coarser candidates are made here by adding the fine ones.
+        full        strategy x coin x direction x session   (the usual pool; this function does nothing)
+        strat       one candidate per strategy file: all coins, both directions, all hours   (key: file,*,*,all)
+        strat_coin  one candidate per strategy x coin: both directions, all hours   (key: file,coin,*,all)
+        strat_sess  one candidate per strategy x session: all coins, both directions   (key: file,*,*,session)
+    --coins BTC,ETH,..  (with strat or strat_sess): ONE SEPARATE POOL (and basket) per coin; every pool only holds that coin's trades.
+    strat / strat_coin are built from the session 'all' pieces (they already hold every hour; adding the other sessions too would count a trade twice).
+    A piece exists only if it had >= --min-trades trades, so a merged candidate can miss a few thin pieces (this is the same rule as for the full pool).
+    -> list of (pool name or '', keys, CF, ns)"""
+    if a.unit == 'full':
+        return [('', keys, CF, ns)]
+    coins = [c for c in a.coins.split(',') if c]
+    if coins and a.unit not in ('strat', 'strat_sess'):
+        sys.exit('--coins needs --unit strat or strat_sess')
+    sess = np.array([k[3] for k in keys])
+    coin_of = np.array([k[1] for k in keys])
+
+    def one(mask, name):
+        sel = np.where(mask)[0]
+        if len(sel) == 0:
+            return None
+        ids, gk = {}, []
+        for i in sel:
+            f, c, _, s_ = keys[i]
+            cc = name if name else ('*' if a.unit in ('strat', 'strat_sess') else c)
+            g = (f, cc, '*', s_ if a.unit == 'strat_sess' else 'all')
+            gk.append(ids.setdefault(g, len(ids)))
+        gid = np.array(gk)
+        order = np.argsort(gid, kind='stable')
+        starts = np.flatnonzero(np.r_[True, np.diff(gid[order]) != 0])
+        nk = [None] * len(ids)
+        for g, j in ids.items():
+            nk[j] = g
+        newCF = {f: np.add.reduceat(v[sel][order], starts, axis=0) for f, v in CF.items()}
+        nn = np.add.reduceat(np.asarray(ns)[sel][order], starts).astype(np.int64)
+        keep = nn >= max(1, a.min_trades)
+        return [k for k, ok in zip(nk, keep) if ok], {f: v[keep] for f, v in newCF.items()}, nn[keep]
+
+    base = np.ones(len(keys), bool) if a.unit == 'strat_sess' else (sess == 'all')
+    out = []
+    for c in (coins or ['']):
+        r = one(base & ((coin_of == c) if c else True), c)
+        if r is None or len(r[0]) == 0:
+            print(f'unit {a.unit}: pool "{c or "all coins"}" has no candidates - skipped', flush=True)
+            continue
+        print(f'unit {a.unit}: pool "{c or "all coins"}": {len(r[0])} candidates (from {int((base & ((coin_of == c) if c else True)).sum())} fine ones)', flush=True)
+        out.append((c, *r))
+    if not out:
+        sys.exit('no candidates in any pool')
+    return out
+
+
+def run_pools(keys, CF, ns, idx, a):
+    """build the pool(s) of --unit / --coins and search + report them.  One pool -> exactly the old behaviour (polish allowed).
+    Several pools (--coins) -> one basket per coin in <out>/pool_<COIN>/, plus a combined selected.csv (column 'pool') / filters_compare.csv / portfolio_monthly_by_filter.csv
+    in <out> (the sum of the coin baskets, every one traded with the same size).  The time budget is shared equally."""
+    pools = unit_pools(keys, CF, ns, a)
+    if len(pools) == 1 and pools[0][0] == '':
+        _, k, C, n = pools[0]
+        C = apply_mm_stress(C, n, a)
+        if a.polish and tag_first_round(a):
+            print(f'tag "{a.tag}" has no result yet: this first round is a normal search from scratch, the next rounds polish it', flush=True)
+            a.polish = False
+        if a.polish:
+            return polish_mode(a, k, C, np.array(n), idx)
+        return report(k, C, np.array(n), a, idx)
+    if a.polish:
+        print('per-coin pools: --polish is ignored (every pool is searched from scratch)', flush=True)
+        a.polish = False
+    out0, budget = a.out, a.time_budget
+    sels, comps, monthly = [], [], None
+    for name, k, C, n in pools:
+        a.out = os.path.join(out0, f'pool_{name}')
+        a.time_budget = budget / len(pools)
+        os.makedirs(a.out, exist_ok=True)
+        print(f'\n######## pool {name} ({len(k)} candidates) ########', flush=True)
+        C = apply_mm_stress(C, n, a)
+        report(k, C, np.array(n), a, idx)
+        sd = pd.read_csv(os.path.join(a.out, 'selected.csv')); sd['pool'] = name; sels.append(sd)   # 'pool' LAST: mm_run.sh takes the file names from the first column
+        fc = pd.read_csv(os.path.join(a.out, 'filters_compare.csv')); fc['pool'] = name; comps.append(fc)
+        pm = pd.read_csv(os.path.join(a.out, 'portfolio_monthly_by_filter.csv'), index_col=0)
+        monthly = pm if monthly is None else monthly.add(pm, fill_value=0.0)
+    a.out, a.time_budget = out0, budget
+    pd.concat(sels).to_csv(os.path.join(out0, 'selected.csv'), index=False)
+    pd.concat(comps).to_csv(os.path.join(out0, 'filters_compare.csv'), index=False)
+    monthly.to_csv(os.path.join(out0, 'portfolio_monthly_by_filter.csv'))
+    print(f'\n== all pools together: {len(pd.concat(sels))} members in {len(pools)} baskets; monthly total {monthly["none"].sum():.1f}')
+
+
 def search_mode(a, idx):
     pl = make_plan(a)
     keys, ns, mats, missing = [], [], {f: [] for f in FILTERS + ['day']}, []
@@ -804,13 +901,7 @@ def search_mode(a, idx):
         print('ERROR: no candidates at all', file=sys.stderr)
         sys.exit(4)
     keys, CF, ns, idx = wf_slice(keys, {f: np.vstack(v) for f, v in mats.items()}, np.array(ns), idx, a)
-    CF = apply_mm_stress(CF, ns, a)
-    if a.polish and tag_first_round(a):
-        print(f'tag "{a.tag}" has no result yet: this first round is a normal search from scratch, the next rounds polish it', flush=True)
-        a.polish = False
-    if a.polish:
-        return polish_mode(a, keys, CF, np.array(ns), idx)
-    report(keys, CF, np.array(ns), a, idx)
+    run_pools(keys, CF, ns, idx, a)
 
 
 # ---------------------------------------------------------------- main
@@ -848,6 +939,8 @@ def main():
     ap.add_argument('--time-budget', type=float, default=0.0,
                     help='wall-clock budget in minutes for the whole search (first local search + randomized restarts); when it ends the best portfolio so far is returned '
                          'and the next polish round continues from it; 0 = no limit')
+    ap.add_argument('--unit', choices=list(UNITS), default='full', help='what one candidate is: full (strategy x coin x direction x session) | strat | strat_coin | strat_sess; see unit_pools')
+    ap.add_argument('--coins', default='', help='with --unit strat|strat_sess: comma list of coins; one separate pool and basket per coin')
     ap.add_argument('--wf-end', default='', help='walk-forward test: the search sees only the history up to this month (YYYY-MM); see docstring')
     ap.add_argument('--seed', type=int, default=0, help='random seed of the restarts')
     ap.add_argument('--tune-weights', action='store_true')
@@ -902,10 +995,7 @@ def main():
         pickle.dump((keys, CF, ns), open(cache, 'wb'))
     print(f'{len(keys)} candidates, {CF["none"].shape[1]} months')
     keys, CF, ns, idx = wf_slice(keys, dict(CF), np.asarray(ns), idx, a)
-    CF = apply_mm_stress(CF, ns, a)
-    if a.polish:
-        return polish_mode(a, keys, CF, ns, idx)
-    report(keys, CF, ns, a, idx)
+    run_pools(keys, CF, ns, idx, a)
 
 
 if __name__ == '__main__':

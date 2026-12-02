@@ -74,11 +74,21 @@ if [ -s /tmp/mm_missing.txt ]; then
 fi
 echo "✅ mm: total $(find "$SRC" -name '*.enc' | wc -l) / $(wc -l < /tmp/mm_files.txt) files ready"
 
-ARGS=(--selected "$SEL" --data "$SRC" --password "$RESULTS_PASSWORD" --out "$OUT"
+MMARGS=(--password "$RESULTS_PASSWORD" --data "$SRC"
       --capital "${MM_CAPITAL:-200}" --max-loss "${MM_MAX_LOSS:-90}" --withdraw-frac "${MM_WITHDRAW_FRAC:-0.5}")   # no --allow-missing: a basket with missing members must NOT produce mm_params (wrong leverage/size)
-if [ -n "$POOL_FEE" ]; then ARGS+=(--fee "$POOL_FEE"); fi
+if [ -n "$POOL_FEE" ]; then MMARGS+=(--fee "$POOL_FEE"); fi
 END_M="${MM_END:-$POOL_END}"   # walk-forward: the last training month wins
-if [ -n "$END_M" ]; then ARGS+=(--end "$END_M"); fi
-python -u "$HERE/money_management.py" "${ARGS[@]}" 2>&1 | tee "$OUT/mm_run.log"
-if [ "${PIPESTATUS[0]}" -ne 0 ]; then echo "⚠️ mm: money_management failed (the search results are not affected)"; fi
+if [ -n "$END_M" ]; then MMARGS+=(--end "$END_M"); fi
+# per-coin pools (pool_search --coins): one basket in <out>/pool_<COIN>/selected.csv each -> money management for every one of them
+if ls "$OUT"/pool_*/selected.csv >/dev/null 2>&1; then
+  for S in "$OUT"/pool_*/selected.csv; do
+    D="$(dirname "$S")"
+    echo "== mm: $(basename "$D") =="
+    python -u "$HERE/money_management.py" --selected "$S" --out "$D" "${MMARGS[@]}" 2>&1 | tee "$D/mm_run.log"
+    if [ "${PIPESTATUS[0]}" -ne 0 ]; then echo "⚠️ mm: money_management failed for $D (the search results are not affected)"; fi
+  done
+else
+  python -u "$HERE/money_management.py" --selected "$SEL" --out "$OUT" "${MMARGS[@]}" 2>&1 | tee "$OUT/mm_run.log"
+  if [ "${PIPESTATUS[0]}" -ne 0 ]; then echo "⚠️ mm: money_management failed (the search results are not affected)"; fi
+fi
 exit 0

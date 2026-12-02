@@ -17,12 +17,41 @@ output: wf_result.json, wf_result.csv (one row) in --out
 columns: test_month, train_end, members, trades, win_pct, pct_weighted (sum of weighted pnl in percent of the size), size_usdt, k_cap, profit_usdt,
          dd_usdt (worst peak-to-trough inside the month, at that size), train_months, missing_files
 """
-import argparse, json, os, sys
+import argparse, glob, json, os, sys
 import numpy as np
 import pandas as pd
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from money_management import load_trades, cap_mask, unit_dd
+
+
+def eval_one(sel, a, out, tag=''):
+    """trade ONE basket (DataFrame sel) in the test month; mm_params.json of the same folder gives the size -> dict (one row)"""
+    train_end = pd.Period(a.wf_end, 'M')
+    test = train_end + 1
+    m0, m1 = test.start_time, (test + 1).start_time
+    T, miss = load_trades(sel, a.data, a.password, a.fee, a.start, '2035-12')     # no upper cut: a trade entered in the test month may close later
+    T = T[(T.en >= m0) & (T.en < m1)].sort_values(['en', 'ex']).reset_index(drop=True)
+    mp_path = os.path.join(out, 'mm_params.json')
+    mp = json.load(open(mp_path)) if os.path.isfile(mp_path) else {}
+    size, kcap = mp.get('size_stage1'), mp.get('max_positions')
+    if len(T):
+        if kcap:
+            T = T[cap_mask(T.en.values.astype('datetime64[s]').astype(np.int64), T.ex.values.astype('datetime64[s]').astype(np.int64), int(kcap))]
+        T = T.sort_values(['ex', 'en'])
+    pn = T.pnl.values.astype(float)
+    row = dict(pool=tag, test_month=str(test), train_end=str(train_end), members=int(len(sel)), trades=int(len(T)),
+               win_pct=round(float((T.r > 0).mean() * 100), 1) if len(T) else None,
+               pct_weighted=round(float(pn.sum()), 3), size_usdt=size, k_cap=kcap,
+               profit_usdt=round(float(pn.sum()) * size / 100.0, 2) if size else None,
+               dd_usdt=round(unit_dd(pn) * size, 2) if (size and len(T)) else None,
+               train_months=int(mp.get('months', 0)) or None, missing_files=len(miss))
+    print(f"== walk-forward {row['test_month']} {tag} (basket from history up to {row['train_end']}) ==")
+    print(f"   members {row['members']} | trades {row['trades']} | win {row['win_pct']}% | profit {row['pct_weighted']:.2f}% of the size"
+          + (f" = {row['profit_usdt']:.1f} USDT at size {size:g} (cap {kcap} positions), worst intra-month drawdown {row['dd_usdt']} USDT" if size else ' (no sizing: too little training history)'))
+    if miss:
+        print(f"   WARNING: {len(miss)} member files missing: {miss[:5]}")
+    return row
 
 
 def main():
@@ -34,37 +63,20 @@ def main():
     ap.add_argument('--out', default='.')
     ap.add_argument('--fee', type=float, default=0.0)
     ap.add_argument('--start', default='2018-01')
-    ap.add_argument('--mm-params', default='', help='mm_params.json of the training run (default: <out>/mm_params.json)')
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
-    train_end = pd.Period(a.wf_end, 'M')
-    test = train_end + 1
-    m0, m1 = test.start_time, (test + 1).start_time
-    sel = pd.read_csv(a.selected)
-    T, miss = load_trades(sel, a.data, a.password, a.fee, a.start, '2035-12')     # no upper cut: a trade entered in the test month may close later
-    T = T[(T.en >= m0) & (T.en < m1)].sort_values(['en', 'ex']).reset_index(drop=True)
-
-    mp_path = a.mm_params or os.path.join(a.out, 'mm_params.json')
-    mp = json.load(open(mp_path)) if os.path.isfile(mp_path) else {}
-    size, kcap = mp.get('size_stage1'), mp.get('max_positions')
-    if len(T):
-        if kcap:
-            T = T[cap_mask(T.en.values.astype('datetime64[s]').astype(np.int64), T.ex.values.astype('datetime64[s]').astype(np.int64), int(kcap))]
-        T = T.sort_values(['ex', 'en'])
-    pn = T.pnl.values.astype(float)
-    row = dict(test_month=str(test), train_end=str(train_end), members=int(len(sel)), trades=int(len(T)),
-               win_pct=round(float((T.r > 0).mean() * 100), 1) if len(T) else None,
-               pct_weighted=round(float(pn.sum()), 3), size_usdt=size, k_cap=kcap,
-               profit_usdt=round(float(pn.sum()) * size / 100.0, 2) if size else None,
-               dd_usdt=round(unit_dd(pn) * size, 2) if (size and len(T)) else None,
-               train_months=int(mp.get('months', 0)) or None, missing_files=len(miss))
-    pd.DataFrame([row]).to_csv(os.path.join(a.out, 'wf_result.csv'), index=False)
-    json.dump(row, open(os.path.join(a.out, 'wf_result.json'), 'w'), ensure_ascii=False, indent=1)
-    print(f"== walk-forward {row['test_month']} (basket from history up to {row['train_end']}) ==")
-    print(f"   members {row['members']} | trades {row['trades']} | win {row['win_pct']}% | profit {row['pct_weighted']:.2f}% of the size"
-          + (f" = {row['profit_usdt']:.1f} USDT at size {size:g} (cap {kcap} positions), worst intra-month drawdown {row['dd_usdt']} USDT" if size else ' (no sizing: too little training history)'))
-    if miss:
-        print(f"   WARNING: {len(miss)} member files missing: {miss[:5]}")
+    pools = sorted(glob.glob(os.path.join(a.out, 'pool_*', 'selected.csv')))
+    if pools:      # per-coin baskets (pool_search --coins): every basket is traded and sized on its own; the 'ALL' row is their sum
+        rows = [eval_one(pd.read_csv(p), a, os.path.dirname(p), os.path.basename(os.path.dirname(p))[5:]) for p in pools]
+        tot = dict(pool='ALL', test_month=rows[0]['test_month'], train_end=rows[0]['train_end'], members=sum(r['members'] for r in rows),
+                   trades=sum(r['trades'] for r in rows), pct_weighted=round(sum(r['pct_weighted'] for r in rows), 3),
+                   profit_usdt=round(sum(r['profit_usdt'] for r in rows if r['profit_usdt'] is not None), 2) if any(r['profit_usdt'] is not None for r in rows) else None)
+        rows.append(tot)
+        print(f"== all pools: profit {tot['profit_usdt']} USDT (pools with a size) / {tot['pct_weighted']:.2f}% of the sizes added ==")
+    else:
+        rows = [eval_one(pd.read_csv(a.selected), a, a.out)]
+    pd.DataFrame(rows).to_csv(os.path.join(a.out, 'wf_result.csv'), index=False)
+    json.dump(rows if pools else rows[0], open(os.path.join(a.out, 'wf_result.json'), 'w'), ensure_ascii=False, indent=1)
 
 
 if __name__ == '__main__':
