@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       analysis_module:
-        description: 'نام ماژول (fixed_batch | golden | portfolios | correlation | pool_search | pool_matrix)'
+        description: 'نام ماژول (fixed_batch | golden | portfolios | correlation | pool_search | pool_matrix | walkforward_matrices). برای آزمایش walk-forward: walkforward_matrices یا walkforward_matrices:A_D / :B / :C / :E (فایل pool_matrix_<نام>.json از پوشه‌ی walkforward_matrices/؛ بدون نام = test)'
         required: true
         default: ''
       chunk_start:
@@ -102,10 +102,10 @@ on:
 # اجرای pool_matrix (همه‌ی تنظیمات pool_matrix.json داخل یک اجرا) گروه همزمانی مخصوص خودش (analysis-pool-matrix) را دارد.
 # اجرای فقط-کش (pool_cache_only) نام و گروه همزمانی مخصوص خودش را دارد: همه‌ی ساخت‌های کش پشت‌سرهم (تک‌نویسنده‌ی آرشیو) اجرا می‌شوند
 # و modules/pool_ensure_cache.sh آن را از روی همین نام پیدا می‌کند — اگر این نام را عوض کنی آن اسکریپت را هم عوض کن.
-run-name: ${{ inputs.analysis_module == 'pool_matrix' && 'pool_matrix' || ((inputs.analysis_module == 'pool_search' && inputs.pool_cache_only) && format('pool_search cache [fee={0} min={1} end={2}]', inputs.pool_fee, inputs.pool_min_trades, inputs.pool_end || 'default') || ((inputs.analysis_module == 'pool_search' && inputs.pool_tag != '') && format('pool_search [{0}]', inputs.pool_tag) || 'Complete Analysis Pipeline')) }}
+run-name: ${{ (inputs.analysis_module == 'pool_matrix' || startsWith(inputs.analysis_module, 'walkforward_matrices')) && 'pool_matrix' || ((inputs.analysis_module == 'pool_search' && inputs.pool_cache_only) && format('pool_search cache [fee={0} min={1} end={2}]', inputs.pool_fee, inputs.pool_min_trades, inputs.pool_end || 'default') || ((inputs.analysis_module == 'pool_search' && inputs.pool_tag != '') && format('pool_search [{0}]', inputs.pool_tag) || 'Complete Analysis Pipeline')) }}
 
 concurrency:
-  group: ${{ inputs.analysis_module == 'pool_matrix' && 'analysis-pool-matrix' || ((inputs.analysis_module == 'pool_search' && inputs.pool_cache_only) && 'analysis-pool-cache' || ((inputs.analysis_module == 'pool_search' && inputs.pool_tag != '') && format('analysis-pool-{0}', inputs.pool_tag) || 'analysis-runner')) }}
+  group: ${{ (inputs.analysis_module == 'pool_matrix' || startsWith(inputs.analysis_module, 'walkforward_matrices')) && 'analysis-pool-matrix' || ((inputs.analysis_module == 'pool_search' && inputs.pool_cache_only) && 'analysis-pool-cache' || ((inputs.analysis_module == 'pool_search' && inputs.pool_tag != '') && format('analysis-pool-{0}', inputs.pool_tag) || 'analysis-runner')) }}
   cancel-in-progress: false
 
 jobs:
@@ -114,7 +114,7 @@ jobs:
   # ================================================================
   generate-reports:
     runs-on: ubuntu-latest
-    if: ${{ inputs.analysis_module != 'pool_search' && inputs.analysis_module != 'pool_matrix' }}
+    if: ${{ inputs.analysis_module != 'pool_search' && inputs.analysis_module != 'pool_matrix' && !startsWith(inputs.analysis_module, 'walkforward_matrices') }}
     steps:
       - name: 1. Checkout مخزن اصلی
         uses: actions/checkout@v5
@@ -223,7 +223,7 @@ jobs:
   # ================================================================
   generate-matrix:
     runs-on: ubuntu-latest
-    if: ${{ inputs.analysis_module != 'pool_search' && inputs.analysis_module != 'pool_matrix' }}
+    if: ${{ inputs.analysis_module != 'pool_search' && inputs.analysis_module != 'pool_matrix' && !startsWith(inputs.analysis_module, 'walkforward_matrices') }}
     outputs:
       matrix_items: ${{ steps.fetch_batch.outputs.matrix_items }}
       empty: ${{ steps.fetch_batch.outputs.empty }}
@@ -3022,7 +3022,7 @@ jobs:
   # ================================================================
   pm-config:
     runs-on: ubuntu-latest
-    if: ${{ inputs.analysis_module == 'pool_matrix' }}
+    if: ${{ (inputs.analysis_module == 'pool_matrix' || startsWith(inputs.analysis_module, 'walkforward_matrices')) }}
     outputs:
       configs: ${{ steps.cfg.outputs.configs }}
       combos: ${{ steps.cfg.outputs.combos }}
@@ -3059,6 +3059,7 @@ jobs:
         env:
           POOL_MATRIX_TAGS: ${{ inputs.pool_matrix_tags }}
           POOL_SEED_OFFSET: ${{ inputs.pool_seed }}
+          POOL_MODULE: ${{ inputs.analysis_module }}
         run: |
           python3 - <<'PY'
           import glob, json, os, re, sys
@@ -3071,6 +3072,15 @@ jobs:
           CANDIDATES = ["pool_matrix.json", "modules/pool_matrix.json", ".github/pool_matrix.json",
                         ".github/workflows/pool_matrix.json", "config/pool_matrix.json"]
           path = next((p for p in CANDIDATES if os.path.isfile(p)), None)
+          mod = os.environ.get("POOL_MODULE", "")
+          if mod.startswith("walkforward_matrices"):
+              # walkforward_matrices[:NAME] -> walkforward_matrices/pool_matrix_<NAME>.json   (بدون NAME = test)
+              nm = mod.split(":", 1)[1].strip() if ":" in mod else "test"
+              if not re.fullmatch(r"[A-Za-z0-9_]{1,20}", nm or "test"):
+                  fail(f"analysis_module={mod!r}: نام فایل نامعتبر")
+              path = f"walkforward_matrices/pool_matrix_{nm or 'test'}.json"
+              if not os.path.isfile(path):
+                  fail(f"{path} در مخزن اصلی یافت نشد. فایل‌های موجود: " + ", ".join(sorted(glob.glob("walkforward_matrices/*.json"))))
           if path is None:
               found = [p for p in glob.glob("**/pool_matrix.json", recursive=True) if not p.startswith(".git/")]
               path = found[0] if found else None
@@ -3088,7 +3098,7 @@ jobs:
 
           BASE = {"objective": "green", "max_members": 25, "max_per_file": 3, "min_trades": 5, "fee": 0,
                   "tune_weights": False, "polish": False, "end": "", "time_budget": 0, "seed": 0,
-                  "repeat": False, "repeat_hours": 0, "wf_end": ""}
+                  "repeat": False, "repeat_hours": 0, "wf_end": "", "unit": "full", "coins": ""}
           defaults = raw.get("defaults") or {}
           if not isinstance(defaults, dict):
               fail("«defaults» باید یک آبجکت باشد.")
@@ -3138,6 +3148,8 @@ jobs:
                   "seed": as_str(m["seed"]),
                   "repeat_hours": as_str(m["repeat_hours"]),
                   "wf_end": as_str(m["wf_end"]),
+                  "unit": as_str(m["unit"]) or "full",
+                  "coins": as_str(m["coins"]).replace(" ", ""),
               }
               if r["objective"] not in ("green", "sortino", "sharpe", "lev", "combo", "mm"):
                   fail(f"[{tag}] objective={r['objective']}")
@@ -3151,6 +3163,12 @@ jobs:
                   fail(f"[{tag}] end={r['end']} (فرمت YYYY-MM)")
               if r["wf_end"] and not re.fullmatch(r"[0-9]{4}-[0-9]{2}", r["wf_end"]):
                   fail(f"[{tag}] wf_end={r['wf_end']} (فرمت YYYY-MM)")
+              if r["unit"] not in ("full", "strat", "strat_coin", "strat_sess"):
+                  fail(f"[{tag}] unit={r['unit']} (full | strat | strat_coin | strat_sess)")
+              if r["coins"] and not re.fullmatch(r"[A-Z0-9]{2,12}(,[A-Z0-9]{2,12})*", r["coins"]):
+                  fail(f"[{tag}] coins={r['coins']} (لیست ارزها با کاما، مثلاً BTC,ETH)")
+              if r["coins"] and r["unit"] not in ("strat", "strat_sess"):
+                  fail(f"[{tag}] coins فقط با unit=strat یا strat_sess")
               if int(r["time_budget"]) > 330:
                   print(f"⚠️ [{tag}] time_budget={r['time_budget']} از سقف ~۳۳۰ بیشتر است.")
               if r["repeat"] and not r["polish"]:
@@ -3207,17 +3225,17 @@ jobs:
 
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as sm:
               sm.write(f"## pool_matrix — {len(configs)} تنظیمات / {len(combo_list)} ترکیب کش\n\n")
-              sm.write("| tag | objective | members | per_file | min_trades | fee | end | polish | budget | seed | repeat | wf_end |\n")
-              sm.write("|---|---|---|---|---|---|---|---|---|---|---|---|\n")
+              sm.write("| tag | objective | members | per_file | min_trades | fee | end | polish | budget | seed | repeat | wf_end | unit | coins |\n")
+              sm.write("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n")
               for c in configs:
                   sm.write(f"| {c['tag']} | {c['objective']} | {c['max_members']} | {c['max_per_file']} | {c['min_trades']} | "
-                           f"{c['fee']} | {c['end'] or '-'} | {c['polish']} | {c['time_budget']} | {c['seed']} | {c['repeat']} | {c['wf_end'] or '-'} |\n")
+                           f"{c['fee']} | {c['end'] or '-'} | {c['polish']} | {c['time_budget']} | {c['seed']} | {c['repeat']} | {c['wf_end'] or '-'} | {c['unit']} | {c['coins'] or '-'} |\n")
           PY
 
   pm-plan:
     needs: [pm-config]
     runs-on: ubuntu-latest
-    if: ${{ inputs.analysis_module == 'pool_matrix' }}
+    if: ${{ (inputs.analysis_module == 'pool_matrix' || startsWith(inputs.analysis_module, 'walkforward_matrices')) }}
     outputs:
       matrix_items: ${{ steps.plan.outputs.matrix_items }}
       empty: ${{ steps.plan.outputs.empty }}
@@ -3334,7 +3352,7 @@ jobs:
     needs: [pm-plan]
     runs-on: ubuntu-latest
     timeout-minutes: 340
-    if: ${{ inputs.analysis_module == 'pool_matrix' && needs.pm-plan.outputs.empty == 'false' }}
+    if: ${{ (inputs.analysis_module == 'pool_matrix' || startsWith(inputs.analysis_module, 'walkforward_matrices')) && needs.pm-plan.outputs.empty == 'false' }}
     strategy:
       fail-fast: false
       max-parallel: 20
@@ -3415,7 +3433,7 @@ jobs:
   pm-collect:
     needs: [pm-config, pm-plan, pm-batch]
     runs-on: ubuntu-latest
-    if: ${{ always() && inputs.analysis_module == 'pool_matrix' && needs.pm-plan.outputs.empty == 'false' && needs.pm-batch.result != 'skipped' }}
+    if: ${{ always() && (inputs.analysis_module == 'pool_matrix' || startsWith(inputs.analysis_module, 'walkforward_matrices')) && needs.pm-plan.outputs.empty == 'false' && needs.pm-batch.result != 'skipped' }}
     outputs:
       pushed: ${{ steps.apply.outputs.pushed }}
       remaining: ${{ steps.apply.outputs.remaining }}
@@ -3600,7 +3618,7 @@ jobs:
           POOL_SEED: ${{ inputs.pool_seed }}
         run: |
           echo "🔁 هنوز ${{ needs.pm-collect.outputs.blocking }} فایل پردازش‌نشده مانده — اجرای بعدی pool_matrix..."
-          ARGS=(-f analysis_module=pool_matrix -f pool_seed="${POOL_SEED:-0}")
+          ARGS=(-f analysis_module="${{ inputs.analysis_module }}" -f pool_seed="${POOL_SEED:-0}")
           if [ -n "$POOL_MATRIX_TAGS" ]; then ARGS+=(-f pool_matrix_tags="$POOL_MATRIX_TAGS"); fi
           for attempt in 1 2 3; do
             if gh workflow run analysis.yml --repo "${{ github.repository }}" --ref "${{ github.ref_name }}" "${ARGS[@]}" 2>&1; then
@@ -3618,7 +3636,7 @@ jobs:
     timeout-minutes: 355   # سقف ران‌ر ۳۶۰؛ برای time_budget=330 + لود کش‌ها + گزارش
     # فقط وقتی کش همه‌ی ترکیب‌ها کامل است (یا از ابتدا کامل بود)
     if: >-
-      ${{ always() && inputs.analysis_module == 'pool_matrix' && needs.pm-config.result == 'success' && needs.pm-plan.result == 'success' &&
+      ${{ always() && (inputs.analysis_module == 'pool_matrix' || startsWith(inputs.analysis_module, 'walkforward_matrices')) && needs.pm-config.result == 'success' && needs.pm-plan.result == 'success' &&
       (needs.pm-plan.outputs.empty == 'true' ||
       (needs.pm-collect.result == 'success' && needs.pm-collect.outputs.blocking == '0')) }}
     strategy:
@@ -3636,6 +3654,8 @@ jobs:
       POOL_FEE: ${{ matrix.config.fee }}
       POOL_END: ${{ matrix.config.end }}
       POOL_WF_END: ${{ matrix.config.wf_end }}
+      POOL_UNIT: ${{ matrix.config.unit }}
+      POOL_COINS: ${{ matrix.config.coins }}
       POOL_TUNE_WEIGHTS: ${{ matrix.config.tune_weights }}
       POOL_POLISH: ${{ matrix.config.polish }}
       POOL_TIME_BUDGET: ${{ matrix.config.time_budget }}
@@ -3691,6 +3711,8 @@ jobs:
           if [ "$POOL_TUNE_WEIGHTS" = "true" ]; then ARGS+=(--tune-weights); fi
           if [ "$POOL_POLISH" = "true" ]; then ARGS+=(--polish); echo "✨ حالت polish: ادامه از آخرین نتیجه‌ی polish همین tag (یا سبد اصلی اگر هنوز polish نشده)"; fi
           if [ -n "$POOL_END" ]; then ARGS+=(--end "$POOL_END"); fi
+          if [ -n "$POOL_UNIT" ] && [ "$POOL_UNIT" != "full" ]; then ARGS+=(--unit "$POOL_UNIT"); echo "🧩 نوع کاندید: $POOL_UNIT ${POOL_COINS:+(سبد جدا برای هر ارز: $POOL_COINS)}"; fi
+          if [ -n "$POOL_COINS" ]; then ARGS+=(--coins "$POOL_COINS"); fi
           if [ -n "$POOL_WF_END" ]; then ARGS+=(--wf-end "$POOL_WF_END"); echo "🔬 walk-forward: جستجو فقط با تاریخچه تا $POOL_WF_END"; fi
           if [ "${POOL_TIME_BUDGET:-0}" != "0" ]; then ARGS+=(--time-budget "$POOL_TIME_BUDGET" --seed "${POOL_SEED:-0}"); echo "🎲 جستجوی تصادفی: $POOL_TIME_BUDGET دقیقه (seed=${POOL_SEED:-0})"; fi
           set -o pipefail
@@ -3743,6 +3765,7 @@ jobs:
           mkdir -p /tmp/pool_search_results /tmp/pm_out
           cp /tmp/pool_results/*.csv /tmp/pool_results/coverage.json /tmp/pool_results/run.log /tmp/pool_search_results/
           cp /tmp/pool_results/mm_params.json /tmp/pool_results/mm_summary.txt /tmp/pool_results/wf_result.json /tmp/pool_search_results/ 2>/dev/null || true
+          cp -r /tmp/pool_results/pool_* /tmp/pool_search_results/ 2>/dev/null || true
           tar -czf /tmp/pool_search_results.tar.gz -C /tmp pool_search_results
 
           node -e "
@@ -3757,6 +3780,7 @@ jobs:
           "
           cp /tmp/pool_results/*.csv /tmp/pool_results/coverage.json /tmp/pool_results/run.log /tmp/pm_out/
           cp /tmp/pool_results/mm_params.json /tmp/pool_results/mm_summary.txt /tmp/pool_results/wf_result.json /tmp/pm_out/ 2>/dev/null || true
+          cp -r /tmp/pool_results/pool_* /tmp/pm_out/ 2>/dev/null || true
           echo "📦 نتیجه‌ی [$POOL_TAG] آماده‌ی انتشار است."
 
       - name: آپلود نتیجه‌ی این tag
@@ -3771,7 +3795,7 @@ jobs:
   pm-publish:
     needs: [pm-config, pm-final]
     runs-on: ubuntu-latest
-    if: ${{ always() && inputs.analysis_module == 'pool_matrix' && needs.pm-final.result != 'skipped' && needs.pm-config.result == 'success' }}
+    if: ${{ always() && (inputs.analysis_module == 'pool_matrix' || startsWith(inputs.analysis_module, 'walkforward_matrices')) && needs.pm-final.result != 'skipped' && needs.pm-config.result == 'success' }}
     env:
       CONFIGS: ${{ needs.pm-config.outputs.configs }}
       RUN_ID: ${{ github.run_id }}
@@ -3879,7 +3903,7 @@ jobs:
           TAGS=$(cat /tmp/pm_next_tags.txt)
           if [ -z "$TAGS" ]; then echo "ℹ️ هیچ tagی برای دور بعد نمانده."; exit 0; fi
           NEXT_SEED=$(( ${SEED_OFFSET:-0} + 1 ))
-          ARGS=(-f analysis_module=pool_matrix -f pool_matrix_tags="$TAGS" -f pool_seed="$NEXT_SEED")
+          ARGS=(-f analysis_module="${{ inputs.analysis_module }}" -f pool_matrix_tags="$TAGS" -f pool_seed="$NEXT_SEED")
           for attempt in 1 2 3; do
             if gh workflow run analysis.yml --repo "${{ github.repository }}" --ref "${{ github.ref_name }}" "${ARGS[@]}" 2>&1; then
               echo "🔁 دور بعدی ثبت شد: $(echo "$TAGS" | tr ',' '\n' | wc -l) tag، seed=${NEXT_SEED}."
