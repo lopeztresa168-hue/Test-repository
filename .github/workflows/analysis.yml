@@ -3078,6 +3078,17 @@ jobs:
             | sed -n 's/\.json$//p' > /tmp/pm_done.txt || true
           echo "✅ فایل‌های pool_matrix/ انجام‌شده: $(tr '\n' ' ' < /tmp/pm_done.txt)"
           echo "✅ فایل‌های walk-forward انجام‌شده: $(tr '\n' ' ' < /tmp/wf_done.txt)"
+          mkdir -p /tmp/failed_rec
+          for D in walkforward_failed pool_matrix_failed; do
+            mkdir -p "/tmp/failed_rec/$D"
+            for N in $(curl -s -H "Authorization: token $GH_TOKEN" \
+                "https://api.github.com/repos/$THIRD_REPO/contents/$D" \
+                | jq -r 'if type=="array" then .[] | select(.name | endswith(".json")) | .name else empty end'); do
+              curl -s -H "Authorization: token $GH_TOKEN" -H "Accept: application/vnd.github.v3.raw" \
+                "https://api.github.com/repos/$THIRD_REPO/contents/$D/$N" > "/tmp/failed_rec/$D/$N" || true
+            done
+          done
+          echo "♻️ ثبت‌های ناموفق قبلی: $(ls /tmp/failed_rec/*/ 2>/dev/null | tr '\n' ' ')"
 
       - name: 4. خواندن و اعتبارسنجی pool_matrix.json
         id: cfg
@@ -3146,6 +3157,22 @@ jobs:
               path = next((q for q in (f"pool_matrix/{nm}.json", f"{nm}.json", f"modules/{nm}.json", f".github/{nm}.json") if os.path.isfile(q)), None)
               if path is None:
                   fail(f"فایل {nm}.json در پوشه‌ی pool_matrix/ (یا ریشه‌ی مخزن) نیست. فایل‌های پوشه: " + ", ".join(pm_files))
+          rec_tags = []
+          if mod.startswith("walkforward_matrices:") or mod.startswith("pool_matrix:"):
+              _base, _, _nm = mod.partition(":")
+              _nm = _nm.strip()
+              if _nm.endswith(".json"):
+                  _nm = _nm[:-5]
+              if _base == "walkforward_matrices":
+                  _nm = _nm or "test"
+              _dir = "walkforward_failed" if _base == "walkforward_matrices" else "pool_matrix_failed"
+              _rp = f"/tmp/failed_rec/{_dir}/{_nm}.json"
+              if os.path.isfile(_rp):
+                  try:
+                      with open(_rp, encoding="utf-8") as fh:
+                          rec_tags = [str(t) for t in (json.load(fh).get("tags") or [])]
+                  except Exception as e:
+                      print(f"⚠️ خواندن {_rp} ممکن نشد: {e}")
           if path is None:
               found = [p for p in glob.glob("**/pool_matrix.json", recursive=True) if not p.startswith(".git/")]
               path = found[0] if found else None
@@ -3264,6 +3291,13 @@ jobs:
 
           # فیلتر tagها (دورهای تکرار): "tag" یا "tag=epoch" جداشده با کاما
           tags_in = (os.environ.get("POOL_MATRIX_TAGS") or "").strip()
+          if not tags_in and rec_tags:
+              _live = [t for t in rec_tags if t in {c["tag"] for c in configs}]
+              if _live:
+                  tags_in = ",".join(_live)
+                  print(f"♻️ ادامه‌ی همین فایل: فقط {len(_live)} tag ناموفق قبلی اجرا می‌شود ({', '.join(_live[:5])}) — بقیه قبلاً موفق بودند.")
+              else:
+                  print("⚠️ هیچ‌کدام از tagهای ناموفق ثبت‌شده دیگر در فایل نیستند؛ همه‌ی تنظیمات اجرا می‌شود.")
           if tags_in:
               wanted = {}
               for part in tags_in.split(","):
@@ -3906,7 +3940,7 @@ jobs:
           git clone --depth=1 --filter=blob:none --sparse \
             "https://x-access-token:${GH_TOKEN}@github.com/${THIRD_REPO}.git" /tmp/third_repo
           cd /tmp/third_repo
-          git sparse-checkout set analysis_results walkforward_done pool_matrix_done
+          git sparse-checkout set analysis_results walkforward_done pool_matrix_done walkforward_failed pool_matrix_failed
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
 
@@ -4015,29 +4049,120 @@ jobs:
           RESOLVED: ${{ needs.pm-config.outputs.resolved_module }}
           CHAIN: ${{ needs.pm-config.outputs.chain }}
           ALL_FILES: ${{ needs.pm-config.outputs.all_files }}
+          SEED_OFFSET: ${{ inputs.pool_seed }}
         run: |
           case "$RESOLVED" in
-            pool_matrix:*)         NAME="${RESOLVED#pool_matrix:}";         DONE_DIR=pool_matrix_done; MODBARE=pool_matrix;         FILEFMT="%s.json" ;;
-            *)                     NAME="${RESOLVED#walkforward_matrices:}"; DONE_DIR=walkforward_done; MODBARE=walkforward_matrices; FILEFMT="pool_matrix_%s.json" ;;
+            pool_matrix:*)         NAME="${RESOLVED#pool_matrix:}";         DONE_DIR=pool_matrix_done; FAILED_DIR=pool_matrix_failed; MODBARE=pool_matrix;         FILEFMT="%s.json" ;;
+            *)                     NAME="${RESOLVED#walkforward_matrices:}"; DONE_DIR=walkforward_done; FAILED_DIR=walkforward_failed; MODBARE=walkforward_matrices; FILEFMT="pool_matrix_%s.json" ;;
           esac
           NAME="${NAME%.json}"
+          export FAILED_FILE="/tmp/third_repo/$FAILED_DIR/${NAME}.json"
+          export FILE_LABEL="$(printf "$FILEFMT" "$NAME")"
+          export RUN_URL="${{ github.server_url }}/${{ github.repository }}/actions/runs/${RUN_ID}"
+
+          # ---- تصمیم: همه موفق | یک بار تلاش دوباره (retry) | گیرکرده (stuck) ----
           RC=0
           python3 - <<'PY' || RC=$?
-          import json, os, sys
+          import json, os, sys, time
           configs = json.loads(os.environ["CONFIGS"])
           ok = set(os.environ.get("OK_TAGS", "").split())
           bad = [c["tag"] for c in configs if c["tag"] not in ok]
-          if bad:
-              print(f"⏸️ {len(bad)} tag ناموفق ({', '.join(bad[:5])}...) — فایل «انجام‌شده» ثبت نمی‌شود؛ با اجرای دوباره از همین فایل ادامه می‌دهد.")
-              sys.exit(3)
+          rec_path = os.environ["FAILED_FILE"]
+          had_rec = os.path.isfile(rec_path)
+          rec = {}
+          if had_rec:
+              try:
+                  with open(rec_path, encoding="utf-8") as fh:
+                      rec = json.load(fh)
+              except Exception:
+                  rec = {}
+          prev = int(rec.get("attempts") or 0) if rec.get("tags") else 0
           rep = [c for c in configs if c["polish"] and c["repeat"] and int(c["time_budget"]) > 0]
           nxt = "/tmp/pm_next_tags.txt"
           if rep and (not os.path.isfile(nxt) or open(nxt, encoding="utf-8").read().strip()):
-              print("⏸️ دورهای تکرار هنوز ادامه دارد — فایل بعد از آخرین دور «انجام‌شده» ثبت می‌شود.")
+              print("⏸️ دورهای تکرار هنوز ادامه دارد — فایل بعد از آخرین دور بررسی می‌شود.")
               sys.exit(3)
+          action = "ok"
+          if bad:
+              action = "stuck" if prev >= 1 else "retry"
+              new = {"file": os.environ["FILE_LABEL"], "module": os.environ["RESOLVED"], "tags": bad,
+                     "attempts": prev + 1, "stuck": action == "stuck",
+                     "last_failed_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                     "run_url": os.environ["RUN_URL"]}
+              with open("/tmp/pm_new_rec.json", "w", encoding="utf-8") as fh:
+                  json.dump(new, fh, ensure_ascii=False, indent=1)
+          with open("/tmp/pm_decision.json", "w", encoding="utf-8") as fh:
+              json.dump({"action": action, "had_rec": had_rec, "bad": bad}, fh)
+          if action == "retry":
+              print(f"⚠️ {len(bad)} tag ناموفق ({', '.join(bad[:5])}) — ثبت می‌شود و فقط همین‌ها یک بار دوباره اجرا می‌شوند.")
+          elif action == "stuck":
+              print(f"🚧 {len(bad)} tag بعد از تلاش دوباره هم ناموفق ماند ({', '.join(bad[:5])}) — کنار گذاشته می‌شود؛ بقیه‌ی کار ادامه دارد.")
+          else:
+              print("✅ همه‌ی tagهای این اجرا موفق بودند.")
           PY
           if [ "$RC" -ne 0 ]; then exit 0; fi
+          ACTION=$(jq -r .action /tmp/pm_decision.json)
+          HAD_REC=$(jq -r .had_rec /tmp/pm_decision.json)
+          BAD_CSV=$(jq -r '.bad | join(",")' /tmp/pm_decision.json)
 
+          cd /tmp/third_repo
+          rec_apply() {
+            mkdir -p "$FAILED_DIR"
+            if [ "$ACTION" = "ok" ]; then rm -f "$FAILED_DIR/${NAME}.json"; else cp /tmp/pm_new_rec.json "$FAILED_DIR/${NAME}.json"; fi
+            local S="" f
+            for f in "$FAILED_DIR"/*.json; do
+              [ -f "$f" ] || continue
+              jq -e '.stuck == true' "$f" >/dev/null 2>&1 || continue
+              S+="- $(jq -r '.file + ": " + (.tags | join(", ")) + "  —  " + .last_failed_utc + "  " + .run_url' "$f")"$'\n'
+            done
+            if [ -n "$S" ]; then printf '# tagهای گیرکرده (بعد از تلاش دوباره هم شکست خوردند) — برای رفع دستی\n\n%s' "$S" > "$FAILED_DIR/STUCK.md"; else rm -f "$FAILED_DIR/STUCK.md"; fi
+            git add --sparse -A -f "$FAILED_DIR" 2>/dev/null || true
+          }
+          rec_push() {
+            for attempt in $(seq 1 10); do
+              git pull --rebase -q || true
+              rec_apply
+              if ! git diff --cached --quiet; then git commit -q -m "$FAILED_DIR: ${NAME} ($ACTION, run ${RUN_ID})"; fi
+              if git push -q; then return 0; fi
+              sleep $(( (RANDOM % 10) + 3 ))
+            done
+            return 1
+          }
+          show_stuck() {
+            local S="" f
+            for f in walkforward_failed/*.json pool_matrix_failed/*.json; do
+              [ -f "$f" ] || continue
+              jq -e '.stuck == true' "$f" >/dev/null 2>&1 || continue
+              S+="- $(jq -r '.file + ": " + (.tags | join(", "))' "$f")"$'\n'
+            done
+            if [ -n "$S" ]; then
+              echo "⚠️ tagهایی که بعد از یک بار تلاش دوباره هم شکست خوردند (برای رفع دستی):"
+              printf '%s' "$S"
+              { echo "## ⚠️ tagهای گیرکرده — نیاز به رفع دستی"; echo; printf '%s' "$S"; } >> "$GITHUB_STEP_SUMMARY"
+            fi
+          }
+
+          # ثبت/پاک‌کردن وضعیت ناموفق‌ها (اگر ثبت نشود ادامه نمی‌دهیم تا حلقه‌ی بی‌پایان نشود)
+          if [ "$ACTION" != "ok" ] || [ "$HAD_REC" = "true" ]; then
+            rec_push || { echo "❌ ثبت وضعیت ناموفق‌ها در مخزن سوم push نشد — ادامه داده نمی‌شود."; exit 1; }
+          fi
+
+          if [ "$ACTION" = "retry" ]; then
+            # فقط tagهای ناموفق، یک بار دوباره (همین فایل، بدون رفتن به فایل بعدی)
+            if GH_TOKEN="$CROSS_TOKEN" gh api "repos/$THIRD_REPO/contents/interrupt.flag" >/dev/null 2>&1; then
+              echo "🛑 interrupt.flag هست — تلاش دوباره شروع نمی‌شود (ثبت ناموفق‌ها حفظ شد)."; exit 0
+            fi
+            ARGS=(-f analysis_module="$RESOLVED" -f pool_matrix_tags="$BAD_CSV" -f pool_seed="${SEED_OFFSET:-0}")
+            if [ "$CHAIN" = "1" ]; then ARGS+=(-f wf_chain=1); fi
+            for attempt in 1 2 3; do
+              if gh workflow run analysis.yml --repo "${{ github.repository }}" --ref "${{ github.ref_name }}" "${ARGS[@]}" 2>&1; then
+                echo "🔁 تلاش دوباره فقط برای: $BAD_CSV"; exit 0
+              fi
+              sleep 5
+            done
+            echo "❌ ثبت تلاش دوباره ناموفق بود (ثبت ناموفق‌ها حفظ شد؛ اجرای بعدی همین فایل فقط همین tagها را اجرا می‌کند)."; exit 1
+          fi
+          if [ "$ACTION" = "stuck" ]; then show_stuck; fi
           cd /tmp/third_repo
           mkdir -p $DONE_DIR
           for attempt in $(seq 1 10); do
@@ -4071,7 +4196,7 @@ jobs:
           for n in $(echo "$ALL_FILES" | tr ',' ' '); do
             [ -f "$DONE_DIR/${n}.json" ] || { NEXT="$n"; break; }
           done
-          if [ -z "$NEXT" ]; then echo "🎉 همه‌ی فایل‌های $MODBARE انجام شد."; exit 0; fi
+          if [ -z "$NEXT" ]; then echo "🎉 همه‌ی فایل‌های $MODBARE انجام شد."; show_stuck; exit 0; fi
           for attempt in 1 2 3; do
             if gh workflow run analysis.yml --repo "${{ github.repository }}" --ref "${{ github.ref_name }}" \
                  -f analysis_module="$MODBARE" -f wf_chain=1 -f pool_seed=0 2>&1; then
