@@ -1,0 +1,114 @@
+{
+ "defaults": {
+  "objective": "combo",
+  "fee": 0,
+  "tune_weights": true,
+  "polish": true,
+  "end": "",
+  "time_budget": 10.0,
+  "seed": 0,
+  "repeat": false,
+  "repeat_hours": 0
+ },
+ "configs": [
+  {
+   "tag": "wa50_1_5_201802",
+   "max_members": 50,
+   "max_per_file": 1,
+   "min_trades": 5,
+   "wf_end": "2018-01",
+   "seed": 0,
+   "unit": "strat",
+   "coins": "",
+   "time_budget": 10
+  },
+  {
+   "tag": "wa50_1_5_202401",
+   "max_members": 50,
+   "max_per_file": 1,
+   "min_trades": 5,
+   "wf_end": "2023-12",
+   "seed": 71,
+   "unit": "strat",
+   "coins": "",
+   "time_budget": 10
+  },
+  {
+   "tag": "wa50_1_5_202605",
+   "max_members": 50,
+   "max_per_file": 1,
+   "min_trades": 5,
+   "wf_end": "2026-04",
+   "seed": 99,
+   "unit": "strat",
+   "coins": "",
+   "time_budget": 10
+  },
+  {
+   "tag": "wd50_5_5_201802",
+   "max_members": 50,
+   "max_per_file": 5,
+   "min_trades": 5,
+   "wf_end": "2018-01",
+   "seed": 0,
+   "unit": "strat_coin",
+   "coins": "",
+   "time_budget": 10
+  },
+  {
+   "tag": "wd50_5_5_202401",
+   "max_members": 50,
+   "max_per_file": 5,
+   "min_trades": 5,
+   "wf_end": "2023-12",
+   "seed": 71,
+   "unit": "strat_coin",
+   "coins": "",
+   "time_budget": 10
+  },
+  {
+   "tag": "wd50_5_5_202605",
+   "max_members": 50,
+   "max_per_file": 5,
+   "min_trades": 5,
+   "wf_end": "2026-04",
+   "seed": 99,
+   "unit": "strat_coin",
+   "coins": "",
+   "time_budget": 10
+  },
+  {
+   "tag": "wak20_1_5_201802",
+   "max_members": 20,
+   "max_per_file": 1,
+   "min_trades": 5,
+   "wf_end": "2018-01",
+   "seed": 0,
+   "unit": "strat",
+   "coins": "BTC,ETH,SOL,XRP,PAXG",
+   "time_budget": 5
+  },
+  {
+   "tag": "wak20_1_5_202401",
+   "max_members": 20,
+   "max_per_file": 1,
+   "min_trades": 5,
+   "wf_end": "2023-12",
+   "seed": 71,
+   "unit": "strat",
+   "coins": "BTC,ETH,SOL,XRP,PAXG",
+   "time_budget": 5
+  },
+  {
+   "tag": "wak20_1_5_202605",
+   "max_members": 20,
+   "max_per_file": 1,
+   "min_trades": 5,
+   "wf_end": "2026-04",
+   "seed": 99,
+   "unit": "strat",
+   "coins": "BTC,ETH,SOL,XRP,PAXG",
+   "time_budget": 5
+  }
+ ]
+}
