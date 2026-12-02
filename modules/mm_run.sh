@@ -79,6 +79,8 @@ MMARGS=(--password "$RESULTS_PASSWORD" --data "$SRC"
 if [ -n "$POOL_FEE" ]; then MMARGS+=(--fee "$POOL_FEE"); fi
 END_M="${MM_END:-$POOL_END}"   # walk-forward: the last training month wins
 if [ -n "$END_M" ]; then MMARGS+=(--end "$END_M"); fi
+# chain (pool_search --chain): the money management of every month is done by wf_eval.py (each month is sized with the history before it)
+if ls "$OUT"/chain/*/selected.csv >/dev/null 2>&1; then echo "ℹ️ mm: chain - the sizing is done per month by wf_eval.py"; exit 0; fi
 # per-coin pools (pool_search --coins): one basket in <out>/pool_<COIN>/selected.csv each -> money management for every one of them
 if ls "$OUT"/pool_*/selected.csv >/dev/null 2>&1; then
   for S in "$OUT"/pool_*/selected.csv; do

@@ -17,7 +17,7 @@ output: wf_result.json, wf_result.csv (one row) in --out
 columns: test_month, train_end, members, trades, win_pct, pct_weighted (sum of weighted pnl in percent of the size), size_usdt, k_cap, profit_usdt,
          dd_usdt (worst peak-to-trough inside the month, at that size), train_months, missing_files
 """
-import argparse, glob, json, os, sys
+import argparse, glob, json, os, subprocess, sys
 import numpy as np
 import pandas as pd
 
@@ -56,15 +56,36 @@ def eval_one(sel, a, out, tag=''):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--selected', required=True)
+    ap.add_argument('--selected', default='')
     ap.add_argument('--data', required=True)
     ap.add_argument('--password', required=True)
-    ap.add_argument('--wf-end', required=True, help='last month of the training history (YYYY-MM); the test month is the next one')
+    ap.add_argument('--wf-end', default='', help='last month of the training history (YYYY-MM); the test month is the next one')
     ap.add_argument('--out', default='.')
     ap.add_argument('--fee', type=float, default=0.0)
     ap.add_argument('--start', default='2018-01')
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
+    chains = sorted(glob.glob(os.path.join(a.out, 'chain', '*', 'selected.csv')))
+    if chains:     # CHAIN (pool_search --chain): every month has its own basket in chain/<M>/; size it with the history before M, then trade it in M
+        rows = []
+        for p in chains:
+            d, M = os.path.dirname(p), os.path.basename(os.path.dirname(p))
+            a.wf_end = str(pd.Period(M, 'M') - 1)
+            cmd = [sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'money_management.py'), '--selected', p, '--out', d,
+                   '--data', a.data, '--password', a.password, '--fee', str(a.fee), '--end', a.wf_end, '--allow-missing',
+                   '--capital', os.environ.get('MM_CAPITAL') or '200', '--max-loss', os.environ.get('MM_MAX_LOSS') or '90',
+                   '--withdraw-frac', os.environ.get('MM_WITHDRAW_FRAC') or '0.5']
+            r = subprocess.run(cmd, capture_output=True, text=True)
+            if r.returncode != 0:
+                print(f'   mm {M}: no sizing (exit {r.returncode}: {(r.stderr or "").strip().splitlines()[-1:] })')
+            rows.append(eval_one(pd.read_csv(p), a, d, M))
+        pd.DataFrame(rows).to_csv(os.path.join(a.out, 'wf_result.csv'), index=False)
+        json.dump(rows, open(os.path.join(a.out, 'wf_result.json'), 'w'), ensure_ascii=False, indent=1)
+        s_ = [r['profit_usdt'] for r in rows if r['profit_usdt'] is not None]
+        print(f"== chain: {len(rows)} months, {len(s_)} with a size, profit {sum(s_):.1f} USDT, positive months {sum(1 for x in s_ if x > 0)}/{len(s_)} ==")
+        return
+    if not a.selected or not a.wf_end:
+        ap.error('--selected and --wf-end are needed (except for a chain folder)')
     pools = sorted(glob.glob(os.path.join(a.out, 'pool_*', 'selected.csv')))
     if pools:      # per-coin baskets (pool_search --coins): every basket is traded and sized on its own; the 'ALL' row is their sum
         rows = [eval_one(pd.read_csv(p), a, os.path.dirname(p), os.path.basename(os.path.dirname(p))[5:]) for p in pools]

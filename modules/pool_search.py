@@ -68,6 +68,8 @@ OBJECTIVE 'mm' = the money management IS the score (daily series, no cache chang
         --mm-loss 90 --mm-safety 0.8 --mm-stress 0.01 --mm-dd-fix 1.1 --mm-min-size 100
 CANDIDATE POOL (--unit full|strat|strat_coin|strat_sess, --coins BTC,ETH,..): a coarser candidate = a whole strategy (all coins / sessions), a strategy on one coin,
         or a strategy in one session; with --coins one separate basket per coin.  The caches are the same, the fine candidates are only added up (see unit_pools).
+BASELINE (--baseline random|all): no search at all - a random basket of the same shape / every candidate with weight 1 - the control group for the walk-forward test.
+WALK-FORWARD CHAIN (--chain FIRST:LAST): like --wf-end for every month in turn, but the basket of a month is the basket of the month before, improved (see run_chain).
 WALK-FORWARD TEST (--wf-end YYYY-MM): the search sees ONLY the history up to that month (months and days after it are cut off the caches that are
         already built - no new cache is built, so 100 of these runs share one cache).  Used to test the METHOD without look-ahead: for the month
         after --wf-end, a basket is searched from scratch on the past only and traded for that month (modules/wf_eval.py does the trading part).
@@ -831,6 +833,26 @@ def unit_pools(keys, CF, ns, a):
     return out
 
 
+def baseline_pick(keys, a):
+    """--baseline: NO search, the control group of the walk-forward test.  random = a random basket of the same shape as the searched one (--max-members members,
+    at most --max-per-file per file, one candidate per file/coin/direction, drawn with --seed), all = every candidate; weights 1.  -> (sel, w)"""
+    n = len(keys)
+    if a.baseline == 'all':
+        sel = list(range(n))
+    else:
+        rng = np.random.default_rng(a.seed)
+        sel, cnt, used = [], {}, set()
+        for i in rng.permutation(n):
+            f, fk = keys[i][0], keys[i][:3]
+            if cnt.get(f, 0) >= a.max_per_file or fk in used:
+                continue
+            cnt[f] = cnt.get(f, 0) + 1; used.add(fk); sel.append(int(i))
+            if len(sel) >= a.max_members:
+                break
+    print(f'baseline {a.baseline}: {len(sel)} of {n} candidates, no search', flush=True)
+    return sel, {i: 1.0 for i in sel}
+
+
 def run_pools(keys, CF, ns, idx, a):
     """build the pool(s) of --unit / --coins and search + report them.  One pool -> exactly the old behaviour (polish allowed).
     Several pools (--coins) -> one basket per coin in <out>/pool_<COIN>/, plus a combined selected.csv (column 'pool') / filters_compare.csv / portfolio_monthly_by_filter.csv
@@ -839,6 +861,9 @@ def run_pools(keys, CF, ns, idx, a):
     if len(pools) == 1 and pools[0][0] == '':
         _, k, C, n = pools[0]
         C = apply_mm_stress(C, n, a)
+        if a.baseline:
+            sel, w = baseline_pick(k, a)
+            return report(k, C, np.array(n), a, idx, sel=sel, w=w)
         if a.polish and tag_first_round(a):
             print(f'tag "{a.tag}" has no result yet: this first round is a normal search from scratch, the next rounds polish it', flush=True)
             a.polish = False
@@ -856,7 +881,11 @@ def run_pools(keys, CF, ns, idx, a):
         os.makedirs(a.out, exist_ok=True)
         print(f'\n######## pool {name} ({len(k)} candidates) ########', flush=True)
         C = apply_mm_stress(C, n, a)
-        report(k, C, np.array(n), a, idx)
+        if a.baseline:
+            sel, w = baseline_pick(k, a)
+            report(k, C, np.array(n), a, idx, sel=sel, w=w)
+        else:
+            report(k, C, np.array(n), a, idx)
         sd = pd.read_csv(os.path.join(a.out, 'selected.csv')); sd['pool'] = name; sels.append(sd)   # 'pool' LAST: mm_run.sh takes the file names from the first column
         fc = pd.read_csv(os.path.join(a.out, 'filters_compare.csv')); fc['pool'] = name; comps.append(fc)
         pm = pd.read_csv(os.path.join(a.out, 'portfolio_monthly_by_filter.csv'), index_col=0)
@@ -866,6 +895,69 @@ def run_pools(keys, CF, ns, idx, a):
     pd.concat(comps).to_csv(os.path.join(out0, 'filters_compare.csv'), index=False)
     monthly.to_csv(os.path.join(out0, 'portfolio_monthly_by_filter.csv'))
     print(f'\n== all pools together: {len(pd.concat(sels))} members in {len(pools)} baskets; monthly total {monthly["none"].sum():.1f}')
+
+
+# ---------------------------------------------------------------- CHAIN: every month starts from the basket of the month before
+CHAIN_FIRST_X = 6        # the first month of a chain is searched from scratch with this multiple of the monthly time budget
+
+
+def selected_frame(keys, CF, ns, sel, w):
+    rows = []
+    for i in sel:
+        s_ = CF['none'][i].astype(np.float64)
+        rows.append(dict(file=keys[i][0], coin=keys[i][1], direction=keys[i][2], session=keys[i][3], weight=w[i], trades=int(ns[i]),
+                         alone_total=round(float(s_.sum()), 1), alone_win_pct=round(float((s_ > 0).mean() * 100), 1), alone_worst=round(float(s_.min()), 2)))
+    return pd.DataFrame(rows)
+
+
+def run_chain(keys, CF, ns, idx, a):
+    """--chain FIRST:LAST (test months, YYYY-MM:YYYY-MM).  For every test month M in turn: the history is cut at M-1 (as --wf-end), and the basket is the basket of
+    the month before IMPROVED on the longer history (the same search, started from those members and weights = polish; never worse than the start under the
+    objective of the new history).  The first month of the chain is searched from scratch (CHAIN_FIRST_X x the monthly --time-budget).  --time-budget is PER MONTH.
+    Writes <out>/chain/<M>/selected.csv for every month (modules/wf_eval.py then sizes and trades each one in its month), and in <out> the union of all members
+    as selected.csv (column 'month' last; mm_run.sh downloads the trade files from it) + a summary."""
+    global DAY_STARTS
+    if a.coins:
+        sys.exit('--chain does not work with --coins')
+    f0, f1 = a.chain.split(':')
+    months = pd.period_range(f0, f1, freq='M')
+    full_days, full_idx, budget, seed0, out0 = DAY_STARTS, idx, a.time_budget, a.seed, a.out
+    a.polish = False
+    prev, rows, allsel = None, [], []
+    for n_m, M in enumerate(months):
+        a.wf_end = str(M - 1)
+        DAY_STARTS = full_days
+        k_, C_, n_, _ = wf_slice(keys, dict(CF), np.asarray(ns), full_idx, a)
+        _, k2, C2, n2 = unit_pools(k_, C_, n_, a)[0]
+        C2 = apply_mm_stress(C2, n2, a)
+        a.time_budget = budget * (CHAIN_FIRST_X if prev is None else 1)
+        a.seed = seed0 + n_m
+        pos = {k: i for i, k in enumerate(k2)}
+        init = [pos[k] for k in prev if k in pos] if prev else []
+        w0 = {pos[k]: w for k, w in prev.items() if k in pos} if prev else {}
+        print(f'\n######## chain month {M}: history up to {M - 1}, start from {len(init)} members of the month before ########', flush=True)
+        X = C2[series_key(a)]
+        s0 = float(score_rows(sum(X[i].astype(np.float64) * w0[i] for i in init)[None, :], a.objective)[0]) if init else None
+        sel, w = search_multi(X, k2, a, init=init or None, init_w=w0 or None)
+        if a.tune_weights:
+            w = tune_weights(X, sel, a, w0=w)
+        s1 = float(score_rows(sum(X[i].astype(np.float64) * w[i] for i in sel)[None, :], a.objective)[0])
+        kept = len(set(init) & set(sel))
+        print(f'== chain {M}: score {s0 if s0 is None else round(s0, 1)} -> {s1:.1f} | {len(sel)} members, {kept} kept from the month before ==', flush=True)
+        d = os.path.join(out0, 'chain', str(M))
+        os.makedirs(d, exist_ok=True)
+        sf = selected_frame(k2, C2, n2, sel, w)
+        sf.to_csv(os.path.join(d, 'selected.csv'), index=False)
+        allsel.append(sf.assign(month=str(M)))
+        rows.append(dict(month=str(M), members=len(sel), kept_from_previous=kept, score_start=s0, score_end=round(s1, 1)))
+        prev = {k2[i]: w[i] for i in sel}
+    a.time_budget, a.seed, a.out, DAY_STARTS = budget, seed0, out0, full_days
+    U = pd.concat(allsel)
+    U.to_csv(os.path.join(out0, 'selected.csv'), index=False)
+    S = pd.DataFrame(rows)
+    for f in ('filters_compare.csv', 'portfolio_monthly_by_filter.csv', 'chain_summary.csv'):
+        S.to_csv(os.path.join(out0, f), index=False)
+    print(f"\n== chain done: {len(S)} months, mean kept from the month before {S.kept_from_previous.mean():.1f} of {S.members.mean():.0f} members ==")
 
 
 def search_mode(a, idx):
@@ -900,6 +992,8 @@ def search_mode(a, idx):
     if not keys:
         print('ERROR: no candidates at all', file=sys.stderr)
         sys.exit(4)
+    if a.chain:
+        return run_chain(keys, {f: np.vstack(v) for f, v in mats.items()}, np.array(ns), idx, a)
     keys, CF, ns, idx = wf_slice(keys, {f: np.vstack(v) for f, v in mats.items()}, np.array(ns), idx, a)
     run_pools(keys, CF, ns, idx, a)
 
@@ -941,6 +1035,8 @@ def main():
                          'and the next polish round continues from it; 0 = no limit')
     ap.add_argument('--unit', choices=list(UNITS), default='full', help='what one candidate is: full (strategy x coin x direction x session) | strat | strat_coin | strat_sess; see unit_pools')
     ap.add_argument('--coins', default='', help='with --unit strat|strat_sess: comma list of coins; one separate pool and basket per coin')
+    ap.add_argument('--baseline', choices=['', 'random', 'all'], default='', help='control group: NO search; random = random basket of the same shape (--seed), all = every candidate; weights 1')
+    ap.add_argument('--chain', default='', help='walk-forward CHAIN FIRST:LAST (YYYY-MM:YYYY-MM): month after month, every basket starts from the basket of the month before; --time-budget is per month')
     ap.add_argument('--wf-end', default='', help='walk-forward test: the search sees only the history up to this month (YYYY-MM); see docstring')
     ap.add_argument('--seed', type=int, default=0, help='random seed of the restarts')
     ap.add_argument('--tune-weights', action='store_true')
@@ -994,6 +1090,8 @@ def main():
         keys, CF, ns = build_candidates(a, idx)
         pickle.dump((keys, CF, ns), open(cache, 'wb'))
     print(f'{len(keys)} candidates, {CF["none"].shape[1]} months')
+    if a.chain:
+        return run_chain(keys, dict(CF), np.asarray(ns), idx, a)
     keys, CF, ns, idx = wf_slice(keys, dict(CF), np.asarray(ns), idx, a)
     run_pools(keys, CF, ns, idx, a)
 
