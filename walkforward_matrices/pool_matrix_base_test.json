@@ -1,0 +1,39 @@
+{
+ "defaults": {
+  "objective": "combo",
+  "fee": 0,
+  "tune_weights": false,
+  "polish": false,
+  "end": "",
+  "time_budget": 0.0,
+  "seed": 0,
+  "repeat": false,
+  "repeat_hours": 0
+ },
+ "configs": [
+  {
+   "tag": "wbfr200_7_5_202401",
+   "max_members": 200,
+   "max_per_file": 7,
+   "min_trades": 5,
+   "wf_end": "2023-12",
+   "seed": 71,
+   "unit": "full",
+   "coins": "",
+   "baseline": "random",
+   "time_budget": 0
+  },
+  {
+   "tag": "wbar50_1_5_202401",
+   "max_members": 50,
+   "max_per_file": 1,
+   "min_trades": 5,
+   "wf_end": "2023-12",
+   "seed": 71,
+   "unit": "strat",
+   "coins": "",
+   "baseline": "random",
+   "time_budget": 0
+  }
+ ]
+}

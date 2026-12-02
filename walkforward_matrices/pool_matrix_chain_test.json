@@ -1,0 +1,37 @@
+{
+ "defaults": {
+  "objective": "combo",
+  "fee": 0,
+  "tune_weights": true,
+  "polish": true,
+  "end": "",
+  "time_budget": 4.0,
+  "seed": 0,
+  "repeat": false,
+  "repeat_hours": 0
+ },
+ "configs": [
+  {
+   "tag": "wan50_1_5_t",
+   "max_members": 50,
+   "max_per_file": 1,
+   "min_trades": 5,
+   "chain": "2024-01:2024-03",
+   "seed": 0,
+   "unit": "strat",
+   "coins": "",
+   "time_budget": 2
+  },
+  {
+   "tag": "wdn50_5_5_t",
+   "max_members": 50,
+   "max_per_file": 5,
+   "min_trades": 5,
+   "chain": "2024-01:2024-03",
+   "seed": 0,
+   "unit": "strat_coin",
+   "coins": "",
+   "time_budget": 2
+  }
+ ]
+}
