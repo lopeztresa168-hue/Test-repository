@@ -49,6 +49,10 @@ def eval_one(sel, a, out, tag=''):
     print(f"== walk-forward {row['test_month']} {tag} (basket from history up to {row['train_end']}) ==")
     print(f"   members {row['members']} | trades {row['trades']} | win {row['win_pct']}% | profit {row['pct_weighted']:.2f}% of the size"
           + (f" = {row['profit_usdt']:.1f} USDT at size {size:g} (cap {kcap} positions), worst intra-month drawdown {row['dd_usdt']} USDT" if size else ' (no sizing: too little training history)'))
+    rp = os.path.join(out, 'regime.json')     # pool_search --regime-mode: which BTC regime the test month had and which one the basket was formed on
+    if os.path.isfile(rp):
+        ri = json.load(open(rp))
+        row.update(regime_test=ri.get('regime_test'), regime_train=ri.get('regime_train'), regime_months=ri.get('train_months_regime'), regime_fallback=ri.get('fallback_all_history'))
     if miss:
         print(f"   WARNING: {len(miss)} member files missing: {miss[:5]}")
     return row

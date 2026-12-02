@@ -68,6 +68,7 @@ OBJECTIVE 'mm' = the money management IS the score (daily series, no cache chang
         --mm-loss 90 --mm-safety 0.8 --mm-stress 0.01 --mm-dd-fix 1.1 --mm-min-size 100
 CANDIDATE POOL (--unit full|strat|strat_coin|strat_sess, --coins BTC,ETH,..): a coarser candidate = a whole strategy (all coins / sessions), a strategy on one coin,
         or a strategy in one session; with --coins one separate basket per coin.  The caches are the same, the fine candidates are only added up (see unit_pools).
+REGIME (--regime-mode same|bull|bear, with --wf-end): the basket is formed only on the history months of one market regime (BTC close vs its MA200 at the end of the month before).
 BASELINE (--baseline random|all): no search at all - a random basket of the same shape / every candidate with weight 1 - the control group for the walk-forward test.
 WALK-FORWARD CHAIN (--chain FIRST:LAST): like --wf-end for every month in turn, but the basket of a month is the basket of the month before, improved (see run_chain).
 WALK-FORWARD TEST (--wf-end YYYY-MM): the search sees ONLY the history up to that month (months and days after it are cut off the caches that are
@@ -853,6 +854,66 @@ def baseline_pick(keys, a):
     return sel, {i: 1.0 for i in sel}
 
 
+# ---------------------------------------------------------------- market regime in the formation of the basket (--regime-mode)
+def btc_bull_state(regime_path):
+    """BTC regime by date: True = close above its 200-day average (bull), False = below (bear); NaN while the average does not exist yet"""
+    r = pd.DataFrame(json.load(open(regime_path))['regimes'])
+    b = r[r.coin == 'BTCUSDT'].copy()
+    b['d'] = pd.to_datetime(b.as_of_date)
+    b = b.sort_values('d').set_index('d')
+    st = (b.close > b.ma200).astype(float)
+    st[b.ma200.isna()] = np.nan
+    return st
+
+
+def regime_of_months(regime_path, months):
+    """regime of every month = state of BTC (close vs MA200) on the LAST DAY BEFORE the month starts (known before any trade of the month) -> list of 'bull' / 'bear' / None"""
+    st = btc_bull_state(regime_path)
+    out = []
+    for m in months:
+        x = st.loc[:(m - 1).end_time.normalize()].dropna()
+        out.append(None if len(x) == 0 else ('bull' if x.iloc[-1] > 0 else 'bear'))
+    return out
+
+
+def regime_slice(keys, CF, ns, idx, a):
+    """--regime-mode same|bull|bear (needs --wf-end): the basket of the test month is formed ONLY on the history months of one regime:
+    same = the regime of the test month (known at the end of the month before), bull / bear = that regime whatever the test month is.
+    The monthly and the daily series are cut to those months (the drawdown / months-share / spread of the objective are then those of that regime).
+    Fewer than REGIME_MIN_MONTHS months of that regime in the history -> the whole history is used (flagged in regime.json).  The size per trade (money
+    management) is still taken from the whole history - that is the conservative choice."""
+    global DAY_STARTS
+    if not a.regime_mode:
+        return keys, CF, ns, idx
+    if not a.wf_end:
+        sys.exit('--regime-mode needs --wf-end')
+    test = idx[-1] + 1
+    regs = regime_of_months(a.regime, list(idx) + [test])
+    test_reg = regs[-1]
+    target = a.regime_mode if a.regime_mode in ('bull', 'bear') else test_reg
+    sel = [i for i in range(len(idx)) if regs[i] is not None and regs[i] == target]
+    fb = target is None or len(sel) < REGIME_MIN_MONTHS
+    info = dict(test_month=str(test), regime_test=test_reg, regime_train=target, train_months_regime=len(sel), history_months=len(idx), fallback_all_history=bool(fb))
+    print(f'regime: test month {test} is {test_reg}; basket formed on {len(sel)} of {len(idx)} history months of regime {target}' + ('  -> TOO FEW, whole history used' if fb else ''), flush=True)
+    os.makedirs(a.out, exist_ok=True)
+    json.dump(info, open(os.path.join(a.out, 'regime.json'), 'w'))
+    if fb:
+        return keys, CF, ns, idx
+    ends = np.append(DAY_STARTS, CF['day'].shape[1])
+    cols = np.concatenate([np.arange(ends[i], ends[i + 1]) for i in sel])
+    lens = np.array([ends[i + 1] - ends[i] for i in sel])
+    CF = {f: (v[:, cols] if f == 'day' else v[:, sel]) for f, v in CF.items()}
+    DAY_STARTS = np.concatenate([[0], np.cumsum(lens)[:-1]]).astype(DAY_STARTS.dtype)
+    nz = (CF['day'] != 0).sum(1)
+    keep = nz >= max(1, a.min_trades)
+    if not keep.any():
+        sys.exit('regime: no candidate has enough trades in the months of that regime')
+    return [k for k, ok in zip(keys, keep) if ok], {f: v[keep] for f, v in CF.items()}, nz[keep].astype(np.int64), idx[sel]
+
+
+REGIME_MIN_MONTHS = 12
+
+
 def run_pools(keys, CF, ns, idx, a):
     """build the pool(s) of --unit / --coins and search + report them.  One pool -> exactly the old behaviour (polish allowed).
     Several pools (--coins) -> one basket per coin in <out>/pool_<COIN>/, plus a combined selected.csv (column 'pool') / filters_compare.csv / portfolio_monthly_by_filter.csv
@@ -995,6 +1056,7 @@ def search_mode(a, idx):
     if a.chain:
         return run_chain(keys, {f: np.vstack(v) for f, v in mats.items()}, np.array(ns), idx, a)
     keys, CF, ns, idx = wf_slice(keys, {f: np.vstack(v) for f, v in mats.items()}, np.array(ns), idx, a)
+    keys, CF, ns, idx = regime_slice(keys, CF, ns, idx, a)
     run_pools(keys, CF, ns, idx, a)
 
 
@@ -1036,6 +1098,7 @@ def main():
     ap.add_argument('--unit', choices=list(UNITS), default='full', help='what one candidate is: full (strategy x coin x direction x session) | strat | strat_coin | strat_sess; see unit_pools')
     ap.add_argument('--coins', default='', help='with --unit strat|strat_sess: comma list of coins; one separate pool and basket per coin')
     ap.add_argument('--baseline', choices=['', 'random', 'all'], default='', help='control group: NO search; random = random basket of the same shape (--seed), all = every candidate; weights 1')
+    ap.add_argument('--regime-mode', choices=['', 'same', 'bull', 'bear'], default='', help='basket formed only on the history months of one BTC regime (close vs MA200): same = regime of the test month; needs --wf-end')
     ap.add_argument('--chain', default='', help='walk-forward CHAIN FIRST:LAST (YYYY-MM:YYYY-MM): month after month, every basket starts from the basket of the month before; --time-budget is per month')
     ap.add_argument('--wf-end', default='', help='walk-forward test: the search sees only the history up to this month (YYYY-MM); see docstring')
     ap.add_argument('--seed', type=int, default=0, help='random seed of the restarts')
@@ -1093,6 +1156,7 @@ def main():
     if a.chain:
         return run_chain(keys, dict(CF), np.asarray(ns), idx, a)
     keys, CF, ns, idx = wf_slice(keys, dict(CF), np.asarray(ns), idx, a)
+    keys, CF, ns, idx = regime_slice(keys, CF, ns, idx, a)
     run_pools(keys, CF, ns, idx, a)
 
 

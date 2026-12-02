@@ -25,10 +25,13 @@ ap.add_argument('--unit', default='full', choices=['full', 'strat', 'strat_coin'
 ap.add_argument('--coins', default='', help='one separate basket per coin, e.g. BTC,ETH,SOL,XRP,PAXG (with --unit strat or strat_sess)')
 ap.add_argument('--chain', type=int, default=0, help='CHAIN: every month starts from the basket of the month before. N = number of segments the months are split into (one matrix config per segment, they run in parallel; each segment starts from scratch); --time-budget is then PER MONTH')
 ap.add_argument('--baseline', default='', choices=['', 'random', 'all'], help='control group without any search (pool_search --baseline); use --time-budget 0')
+ap.add_argument('--regime-mode', default='', choices=['', 'same', 'bull', 'bear'], help='basket formed only on the history months of one BTC regime (pool_search --regime-mode)')
 ap.add_argument('--code', default='', help='tag prefix letters (default derived from unit / coins)')
 a = ap.parse_args()
 code = a.code or {'full': 'wf', 'strat': 'wa', 'strat_coin': 'wd', 'strat_sess': 'wc'}[a.unit] + ('k' if a.coins else '')
 cfgs, n = [], 0
+if a.regime_mode:
+    code = code + 'r' + a.regime_mode[0]
 if a.baseline:
     code = (a.code or {'full': 'wf', 'strat': 'wa', 'strat_coin': 'wd', 'strat_sess': 'wc'}[a.unit]).replace('w', 'wb', 1) + a.baseline[0]
 if a.chain:
@@ -45,7 +48,7 @@ for b in a.base:
         continue
     for test in pd.period_range(a.first, a.last, freq='M'):
         cfgs.append(dict(tag=f'{code}{m}_{f}_{t}_{test.strftime("%Y%m")}', max_members=m, max_per_file=f, min_trades=t,
-                         wf_end=str(test - 1), seed=n, unit=a.unit, coins=a.coins, baseline=a.baseline))
+                         wf_end=str(test - 1), seed=n, unit=a.unit, coins=a.coins, baseline=a.baseline, regime_mode=a.regime_mode))
         n += 1
 out = {'defaults': {'objective': a.objective, 'fee': 0, 'tune_weights': not a.no_tune_weights, 'polish': True, 'end': '',
                     'time_budget': a.time_budget, 'seed': 0, 'repeat': False, 'repeat_hours': 0},
