@@ -914,6 +914,57 @@ def regime_slice(keys, CF, ns, idx, a):
 REGIME_MIN_MONTHS = 12
 
 
+def take_months(CF, sel):
+    """columns of the months `sel` (indices, ascending) of every matrix; returns (CF2, DAY_STARTS2) - DAY_STARTS itself is NOT changed"""
+    ends = np.append(DAY_STARTS, CF['day'].shape[1])
+    cols = np.concatenate([np.arange(ends[i], ends[i + 1]) for i in sel])
+    lens = np.array([ends[i + 1] - ends[i] for i in sel])
+    CF2 = {f: (v[:, cols] if f == 'day' else v[:, sel]) for f, v in CF.items()}
+    return CF2, np.concatenate([[0], np.cumsum(lens)[:-1]]).astype(DAY_STARTS.dtype)
+
+
+def window_slice(keys, CF, ns, idx, a):
+    """--wf-window N: only the last N months of the (already cut) history are used for the search (ROLLING window instead of the expanding one)."""
+    global DAY_STARTS
+    N = int(getattr(a, 'wf_window', 0) or 0)
+    if N <= 0 or len(idx) <= N:
+        return keys, CF, ns, idx
+    sel = list(range(len(idx) - N, len(idx)))
+    CF, DAY_STARTS = take_months(CF, sel)
+    nz = (CF['day'] != 0).sum(1)
+    keep = nz >= max(1, a.min_trades)
+    print(f'window: last {N} months ({idx[sel[0]]}..{idx[-1]}); candidates with >= {max(1, a.min_trades)} exit-days inside it: {int(keep.sum())} of {len(keys)}', flush=True)
+    if not keep.any():
+        sys.exit('window: no candidate has enough trades inside the window')
+    return [k for k, ok in zip(keys, keep) if ok], {f: v[keep] for f, v in CF.items()}, nz[keep].astype(np.int64), idx[sel]
+
+
+def inner_validate(keys, CF, ns, a, idx):
+    """--inner-val F: the basket is SEARCHED on the first (1-F) of the months only; members whose own (weighted) result on the last F of the months is not
+    positive are dropped.  Returns (sel, w) for report() on the whole history.  Nothing is dropped if that would empty the basket."""
+    global DAY_STARTS
+    L = len(idx)
+    k = int(L * (1 - a.inner_val))
+    if k < 12 or L - k < 3:
+        print(f'inner-val: only {L} months - too short, normal search', flush=True)
+        return None
+    save = DAY_STARTS
+    try:
+        CFt, DAY_STARTS = take_months(CF, list(range(k)))
+        X = CFt[series_key(a)]
+        sel, _ = search_multi(X, keys, a)
+        w = tune_weights(X, sel, a) if a.tune_weights else {i: 1.0 for i in sel}
+    finally:
+        DAY_STARTS = save
+    val = {i: float(CF['none'][i][k:].astype(np.float64).sum()) * w[i] for i in sel}
+    keep = [i for i in sel if val[i] > 0]
+    print(f'inner-val: searched on {k} months, validated on the last {L - k}: {len(keep)} of {len(sel)} members survive', flush=True)
+    json.dump(dict(train_months=k, val_months=L - k, searched=len(sel), kept=len(keep)), open(os.path.join(a.out, 'innerval.json'), 'w'))
+    if not keep:
+        keep = sel
+    return keep, {i: w[i] for i in keep}
+
+
 def run_pools(keys, CF, ns, idx, a):
     """build the pool(s) of --unit / --coins and search + report them.  One pool -> exactly the old behaviour (polish allowed).
     Several pools (--coins) -> one basket per coin in <out>/pool_<COIN>/, plus a combined selected.csv (column 'pool') / filters_compare.csv / portfolio_monthly_by_filter.csv
@@ -925,6 +976,10 @@ def run_pools(keys, CF, ns, idx, a):
         if a.baseline:
             sel, w = baseline_pick(k, a)
             return report(k, C, np.array(n), a, idx, sel=sel, w=w)
+        if a.inner_val and not a.polish:
+            iv = inner_validate(k, C, n, a, idx)
+            if iv:
+                return report(k, C, np.array(n), a, idx, sel=iv[0], w=iv[1])
         if a.polish and tag_first_round(a):
             print(f'tag "{a.tag}" has no result yet: this first round is a normal search from scratch, the next rounds polish it', flush=True)
             a.polish = False
@@ -984,11 +1039,13 @@ def run_chain(keys, CF, ns, idx, a):
     months = pd.period_range(f0, f1, freq='M')
     full_days, full_idx, budget, seed0, out0 = DAY_STARTS, idx, a.time_budget, a.seed, a.out
     a.polish = False
-    prev, rows, allsel = None, [], []
+    prev, rows, allsel, hist = None, [], [], []
+    stK, stN = (int(x) for x in a.chain_stable.split('/')) if a.chain_stable else (0, 0)
     for n_m, M in enumerate(months):
         a.wf_end = str(M - 1)
         DAY_STARTS = full_days
-        k_, C_, n_, _ = wf_slice(keys, dict(CF), np.asarray(ns), full_idx, a)
+        k_, C_, n_, i_ = wf_slice(keys, dict(CF), np.asarray(ns), full_idx, a)
+        k_, C_, n_, _ = window_slice(k_, C_, n_, i_, a)
         _, k2, C2, n2 = unit_pools(k_, C_, n_, a)[0]
         C2 = apply_mm_stress(C2, n2, a)
         a.time_budget = budget * (CHAIN_FIRST_X if prev is None else 1)
@@ -1003,6 +1060,13 @@ def run_chain(keys, CF, ns, idx, a):
         if a.tune_weights:
             w = tune_weights(X, sel, a, w0=w)
         s1 = float(score_rows(sum(X[i].astype(np.float64) * w[i] for i in sel)[None, :], a.objective)[0])
+        if stN:     # stability filter: a member must be in >= K of the last N searched baskets (this one included); the first months keep everything
+            cur = {k2[i] for i in sel}
+            if len(hist) >= stN - 1:
+                st = [i for i in sel if 1 + sum(1 for h in hist[-(stN - 1):] if k2[i] in h) >= stK] if stN > 1 else sel
+                if st:
+                    sel = st
+            hist.append(cur)
         kept = len(set(init) & set(sel))
         print(f'== chain {M}: score {s0 if s0 is None else round(s0, 1)} -> {s1:.1f} | {len(sel)} members, {kept} kept from the month before ==', flush=True)
         d = os.path.join(out0, 'chain', str(M))
@@ -1056,6 +1120,7 @@ def search_mode(a, idx):
     if a.chain:
         return run_chain(keys, {f: np.vstack(v) for f, v in mats.items()}, np.array(ns), idx, a)
     keys, CF, ns, idx = wf_slice(keys, {f: np.vstack(v) for f, v in mats.items()}, np.array(ns), idx, a)
+    keys, CF, ns, idx = window_slice(keys, CF, ns, idx, a)
     keys, CF, ns, idx = regime_slice(keys, CF, ns, idx, a)
     run_pools(keys, CF, ns, idx, a)
 
@@ -1099,6 +1164,9 @@ def main():
     ap.add_argument('--coins', default='', help='with --unit strat|strat_sess: comma list of coins; one separate pool and basket per coin')
     ap.add_argument('--baseline', choices=['', 'random', 'all'], default='', help='control group: NO search; random = random basket of the same shape (--seed), all = every candidate; weights 1')
     ap.add_argument('--regime-mode', choices=['', 'same', 'bull', 'bear'], default='', help='basket formed only on the history months of one BTC regime (close vs MA200): same = regime of the test month; needs --wf-end')
+    ap.add_argument('--wf-window', type=int, default=0, help='rolling window: only the last N months of the history (after --wf-end) are used by the search')
+    ap.add_argument('--inner-val', type=float, default=0.0, help='search on the first (1-F) of the months, keep only members that are positive on the last F (e.g. 0.33)')
+    ap.add_argument('--chain-stable', default='', help='K/N: in --chain a member stays only if it was in >= K of the last N searched baskets (e.g. 3/4)')
     ap.add_argument('--chain', default='', help='walk-forward CHAIN FIRST:LAST (YYYY-MM:YYYY-MM): month after month, every basket starts from the basket of the month before; --time-budget is per month')
     ap.add_argument('--wf-end', default='', help='walk-forward test: the search sees only the history up to this month (YYYY-MM); see docstring')
     ap.add_argument('--seed', type=int, default=0, help='random seed of the restarts')
@@ -1156,6 +1224,7 @@ def main():
     if a.chain:
         return run_chain(keys, dict(CF), np.asarray(ns), idx, a)
     keys, CF, ns, idx = wf_slice(keys, dict(CF), np.asarray(ns), idx, a)
+    keys, CF, ns, idx = window_slice(keys, CF, ns, idx, a)
     keys, CF, ns, idx = regime_slice(keys, CF, ns, idx, a)
     run_pools(keys, CF, ns, idx, a)
 

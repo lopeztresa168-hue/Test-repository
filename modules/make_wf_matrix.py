@@ -26,16 +26,43 @@ ap.add_argument('--coins', default='', help='one separate basket per coin, e.g. 
 ap.add_argument('--chain', type=int, default=0, help='CHAIN: every month starts from the basket of the month before. N = number of segments the months are split into (one matrix config per segment, they run in parallel; each segment starts from scratch); --time-budget is then PER MONTH')
 ap.add_argument('--baseline', default='', choices=['', 'random', 'all'], help='control group without any search (pool_search --baseline); use --time-budget 0')
 ap.add_argument('--regime-mode', default='', choices=['', 'same', 'bull', 'bear'], help='basket formed only on the history months of one BTC regime (pool_search --regime-mode)')
+ap.add_argument('--wf-window', type=int, default=0, help='rolling window of N months for the search (pool_search --wf-window)')
+ap.add_argument('--inner-val', type=float, default=0.0, help='inner validation fraction, e.g. 0.33 (pool_search --inner-val)')
+ap.add_argument('--chain-stable', default='', help='K/N stability filter in a chain, e.g. 3/4')
+ap.add_argument('--hold', type=int, default=1, help='re-selection every N months: configs only every N-th test month, the basket is traded N months')
+ap.add_argument('--fee', type=float, default=0.0, help='added back to every trade (0.1 = the 0.1%% fee of the files is taken out = GROSS result; 0.05 = half of it)')
+ap.add_argument('--consensus', default='', help='C/H, trade-time filter (wf_eval --consensus)')
+ap.add_argument('--dyn', type=int, default=0, help='N months, dynamic members (wf_eval --dyn)')
+ap.add_argument('--trade-regime', default='', choices=['', 'with', 'bull', 'bear'], help='BTC MA200 filter at trade time (wf_eval --trade-regime)')
 ap.add_argument('--code', default='', help='tag prefix letters (default derived from unit / coins)')
 a = ap.parse_args()
 code = a.code or {'full': 'wf', 'strat': 'wa', 'strat_coin': 'wd', 'strat_sess': 'wc'}[a.unit] + ('k' if a.coins else '')
 cfgs, n = [], 0
+OBJ = {'combo': '', 'green': 'g', 'sortino': 's', 'sharpe': 'h', 'lev': 'l', 'mm': 'm'}
 if a.regime_mode:
     code = code + 'r' + a.regime_mode[0]
 if a.baseline:
     code = (a.code or {'full': 'wf', 'strat': 'wa', 'strat_coin': 'wd', 'strat_sess': 'wc'}[a.unit]).replace('w', 'wb', 1) + a.baseline[0]
 if a.chain:
     code = a.code or {'full': 'wf', 'strat': 'wa', 'strat_coin': 'wd', 'strat_sess': 'wc'}[a.unit] + 'n'
+if a.wf_window:
+    code += f'w{a.wf_window}'
+if a.inner_val:
+    code += 'v'
+if a.chain_stable:
+    code += 'q'
+if a.hold > 1:
+    code += f'h{a.hold}'
+if a.fee:
+    code += f'f{round(a.fee * 100):02d}'
+if a.consensus:
+    code += 'c' + a.consensus.replace('/', 'x')
+if a.dyn:
+    code += f'd{a.dyn}'
+if a.trade_regime:
+    code += 't' + a.trade_regime[0]
+code += OBJ.get(a.objective, '')
+extra = {k: v for k, v in dict(wf_window=a.wf_window or '', inner_val=a.inner_val or '', chain_stable=a.chain_stable, hold=a.hold if a.hold > 1 else '', consensus=a.consensus, dyn=a.dyn or '', trade_regime=a.trade_regime).items() if v != ''}
 for b in a.base:
     m, f, t = (int(x) for x in b.split(','))
     if a.chain:
@@ -43,14 +70,14 @@ for b in a.base:
         size = -(-len(ms) // a.chain)
         for k in range(0, len(ms), size):
             seg = ms[k:k + size]
-            cfgs.append(dict(tag=f'{code}{m}_{f}_{t}_s{k // size + 1}', max_members=m, max_per_file=f, min_trades=t, chain=f'{seg[0]}:{seg[-1]}', seed=n, unit=a.unit, coins=''))
+            cfgs.append(dict(tag=f'{code}{m}_{f}_{t}_s{k // size + 1}', max_members=m, max_per_file=f, min_trades=t, chain=f'{seg[0]}:{seg[-1]}', seed=n, unit=a.unit, coins='', **extra))
             n += 1
         continue
-    for test in pd.period_range(a.first, a.last, freq='M'):
+    for test in list(pd.period_range(a.first, a.last, freq='M'))[::max(1, a.hold)]:
         cfgs.append(dict(tag=f'{code}{m}_{f}_{t}_{test.strftime("%Y%m")}', max_members=m, max_per_file=f, min_trades=t,
-                         wf_end=str(test - 1), seed=n, unit=a.unit, coins=a.coins, baseline=a.baseline, regime_mode=a.regime_mode))
+                         wf_end=str(test - 1), seed=n, unit=a.unit, coins=a.coins, baseline=a.baseline, regime_mode=a.regime_mode, **extra))
         n += 1
-out = {'defaults': {'objective': a.objective, 'fee': 0, 'tune_weights': not a.no_tune_weights, 'polish': True, 'end': '',
+out = {'defaults': {'objective': a.objective, 'fee': a.fee, 'tune_weights': not a.no_tune_weights, 'polish': True, 'end': '',
                     'time_budget': a.time_budget, 'seed': 0, 'repeat': False, 'repeat_hours': 0},
        'configs': cfgs}
 print(json.dumps(out, indent=1, ensure_ascii=False))

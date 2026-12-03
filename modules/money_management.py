@@ -69,9 +69,9 @@ def load_trades(sel, data, password, fee, start, end):
         t = t[(t.en.dt.hour >= a) & (t.en.dt.hour < b)]
         t = t[(t.ex >= t0) & (t.ex <= t1)]
         w = float(getattr(r, 'weight', 1.0))
-        parts.append(pd.DataFrame({'en': t.en.values, 'ex': t.ex.values, 'r': t.profitPercent.values + fee, 'w': w, 'm': i}))
+        parts.append(pd.DataFrame({'en': t.en.values, 'ex': t.ex.values, 'r': t.profitPercent.values + fee, 'w': w, 'm': i, 'coin': t.coin.values, 'dir': t.type.values}))
     if not parts:   # no member file could be loaded (e.g. downloads failed) -> empty frame, main() reports 'too few trades'
-        parts = [pd.DataFrame({'en': pd.to_datetime([]), 'ex': pd.to_datetime([]), 'r': [], 'w': [], 'm': []})]
+        parts = [pd.DataFrame({'en': pd.to_datetime([]), 'ex': pd.to_datetime([]), 'r': [], 'w': [], 'm': [], 'coin': [], 'dir': []})]
     T = pd.concat(parts, ignore_index=True)
     T['pnl'] = T.r * T.w
     T = T.sort_values(['en', 'ex']).reset_index(drop=True)

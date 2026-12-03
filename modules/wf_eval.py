@@ -25,13 +25,51 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from money_management import load_trades, cap_mask, unit_dd
 
 
-def eval_one(sel, a, out, tag=''):
+def trade_filters(T, a, m0, m1):
+    """TRADING-time filters of the walk-forward test (the basket itself is not changed).  All of them use only what was known before the test month / before the entry:
+      --dyn N          a member is switched OFF for the test month unless its own weighted result over the N months before it is positive (trades closed before the month)
+      --consensus C/H  a trade is taken only if >= C DIFFERENT members of the basket entered the same coin in the same direction within +-H hours of it (itself counted)
+      --trade-regime with|bull|bear   BTC close vs MA200 on the day BEFORE the entry: with = longs only in a bull market and shorts only in a bear market,
+                                      bull / bear = every trade only in that regime
+    -> (T of the test month, info)"""
+    info = dict(trades_before_filters=int(((T.en >= m0) & (T.en < m1)).sum()))
+    if a.dyn:
+        lo = m0 - pd.DateOffset(months=a.dyn)
+        tr = T[(T.ex >= lo) & (T.ex < m0)].groupby('m').pnl.sum()
+        T = T[T.m.isin(set(tr[tr > 0].index))]
+        info['dyn_members_on'] = int(len(tr[tr > 0]))
+    if a.consensus:
+        C, H = a.consensus.split('/')
+        C, Hs = int(C), float(H) * 3600.0
+        Hd = pd.Timedelta(seconds=Hs)
+        W = T[(T.en >= m0 - Hd) & (T.en < m1 + Hd)]
+        ok = pd.Series(False, index=W.index)
+        for _, g in W.groupby(['coin', 'dir']):
+            en = g.en.values.astype('datetime64[s]').astype(np.int64)
+            mm = g.m.values
+            flags = [len(np.unique(mm[np.abs(en - e) <= Hs])) >= C for e in en]
+            ok[g.index] = flags
+        T = W[ok]
+    T = T[(T.en >= m0) & (T.en < m1)]
+    if a.trade_regime and len(T):
+        from pool_search import btc_bull_state
+        s = btc_bull_state(a.regime).dropna()
+        pos = s.index.searchsorted(T.en.dt.normalize().values, side='left') - 1
+        bull = np.where(pos >= 0, s.values[np.clip(pos, 0, None)], np.nan)
+        lng = (T.dir.values == 'BUY')
+        keep = {'with': ((bull == 1) & lng) | ((bull == 0) & ~lng), 'bull': bull == 1, 'bear': bull == 0}[a.trade_regime]
+        T = T[keep]
+    return T, info
+
+
+def eval_one(sel, a, out, tag='', j=0):
     """trade ONE basket (DataFrame sel) in the test month; mm_params.json of the same folder gives the size -> dict (one row)"""
     train_end = pd.Period(a.wf_end, 'M')
-    test = train_end + 1
+    test = train_end + 1 + j        # j > 0: --hold, the same basket is kept for several months
     m0, m1 = test.start_time, (test + 1).start_time
     T, miss = load_trades(sel, a.data, a.password, a.fee, a.start, '2035-12')     # no upper cut: a trade entered in the test month may close later
-    T = T[(T.en >= m0) & (T.en < m1)].sort_values(['en', 'ex']).reset_index(drop=True)
+    T, finfo = trade_filters(T, a, m0, m1)
+    T = T.sort_values(['en', 'ex']).reset_index(drop=True)
     mp_path = os.path.join(out, 'mm_params.json')
     mp = json.load(open(mp_path)) if os.path.isfile(mp_path) else {}
     size, kcap = mp.get('size_stage1'), mp.get('max_positions')
@@ -46,6 +84,7 @@ def eval_one(sel, a, out, tag=''):
                profit_usdt=round(float(pn.sum()) * size / 100.0, 2) if size else None,
                dd_usdt=round(unit_dd(pn) * size, 2) if (size and len(T)) else None,
                train_months=int(mp.get('months', 0)) or None, missing_files=len(miss))
+    row.update(finfo)
     print(f"== walk-forward {row['test_month']} {tag} (basket from history up to {row['train_end']}) ==")
     print(f"   members {row['members']} | trades {row['trades']} | win {row['win_pct']}% | profit {row['pct_weighted']:.2f}% of the size"
           + (f" = {row['profit_usdt']:.1f} USDT at size {size:g} (cap {kcap} positions), worst intra-month drawdown {row['dd_usdt']} USDT" if size else ' (no sizing: too little training history)'))
@@ -64,6 +103,11 @@ def main():
     ap.add_argument('--data', required=True)
     ap.add_argument('--password', required=True)
     ap.add_argument('--wf-end', default='', help='last month of the training history (YYYY-MM); the test month is the next one')
+    ap.add_argument('--consensus', default='', help='C/H: trade only when >= C different members enter the same coin+direction within +-H hours')
+    ap.add_argument('--dyn', type=int, default=0, help='N: a member trades only if its own result over the N months before the test month is positive')
+    ap.add_argument('--trade-regime', default='', choices=['', 'with', 'bull', 'bear'], help='BTC vs MA200 filter on every trade (needs --regime)')
+    ap.add_argument('--regime', default='', help='market_regime.json (for --trade-regime)')
+    ap.add_argument('--hold', type=int, default=1, help='re-selection every N months: the basket is traded N months in a row (one row per month)')
     ap.add_argument('--out', default='.')
     ap.add_argument('--fee', type=float, default=0.0)
     ap.add_argument('--start', default='2018-01')
@@ -82,7 +126,7 @@ def main():
             r = subprocess.run(cmd, capture_output=True, text=True)
             if r.returncode != 0:
                 print(f'   mm {M}: no sizing (exit {r.returncode}: {(r.stderr or "").strip().splitlines()[-1:] })')
-            rows.append(eval_one(pd.read_csv(p), a, d, M))
+            rows.append(eval_one(pd.read_csv(p), a, d, M))     # (--hold is not used in a chain)
         pd.DataFrame(rows).to_csv(os.path.join(a.out, 'wf_result.csv'), index=False)
         json.dump(rows, open(os.path.join(a.out, 'wf_result.json'), 'w'), ensure_ascii=False, indent=1)
         s_ = [r['profit_usdt'] for r in rows if r['profit_usdt'] is not None]
@@ -92,16 +136,17 @@ def main():
         ap.error('--selected and --wf-end are needed (except for a chain folder)')
     pools = sorted(glob.glob(os.path.join(a.out, 'pool_*', 'selected.csv')))
     if pools:      # per-coin baskets (pool_search --coins): every basket is traded and sized on its own; the 'ALL' row is their sum
-        rows = [eval_one(pd.read_csv(p), a, os.path.dirname(p), os.path.basename(os.path.dirname(p))[5:]) for p in pools]
+        rows = [eval_one(pd.read_csv(p), a, os.path.dirname(p), os.path.basename(os.path.dirname(p))[5:]) for p in pools]     # (--hold is not used with --coins)
         tot = dict(pool='ALL', test_month=rows[0]['test_month'], train_end=rows[0]['train_end'], members=sum(r['members'] for r in rows),
                    trades=sum(r['trades'] for r in rows), pct_weighted=round(sum(r['pct_weighted'] for r in rows), 3),
                    profit_usdt=round(sum(r['profit_usdt'] for r in rows if r['profit_usdt'] is not None), 2) if any(r['profit_usdt'] is not None for r in rows) else None)
         rows.append(tot)
         print(f"== all pools: profit {tot['profit_usdt']} USDT (pools with a size) / {tot['pct_weighted']:.2f}% of the sizes added ==")
     else:
-        rows = [eval_one(pd.read_csv(a.selected), a, a.out)]
+        sel_ = pd.read_csv(a.selected)
+        rows = [eval_one(sel_, a, a.out, '', j) for j in range(max(1, a.hold))]     # --hold N: the same basket is traded N months in a row
     pd.DataFrame(rows).to_csv(os.path.join(a.out, 'wf_result.csv'), index=False)
-    json.dump(rows if pools else rows[0], open(os.path.join(a.out, 'wf_result.json'), 'w'), ensure_ascii=False, indent=1)
+    json.dump(rows if (pools or a.hold > 1) else rows[0], open(os.path.join(a.out, 'wf_result.json'), 'w'), ensure_ascii=False, indent=1)
 
 
 if __name__ == '__main__':
