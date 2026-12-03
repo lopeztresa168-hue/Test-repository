@@ -12,6 +12,61 @@
  },
  "configs": [
   {
+   "tag": "wf30_3_100_201802",
+   "max_members": 30,
+   "max_per_file": 3,
+   "min_trades": 100,
+   "wf_end": "2018-01",
+   "seed": 0,
+   "unit": "full",
+   "coins": "",
+   "time_budget": 30
+  },
+  {
+   "tag": "wf30_3_100_201803",
+   "max_members": 30,
+   "max_per_file": 3,
+   "min_trades": 100,
+   "wf_end": "2018-02",
+   "seed": 1,
+   "unit": "full",
+   "coins": "",
+   "time_budget": 30
+  },
+  {
+   "tag": "wf30_3_100_201804",
+   "max_members": 30,
+   "max_per_file": 3,
+   "min_trades": 100,
+   "wf_end": "2018-03",
+   "seed": 2,
+   "unit": "full",
+   "coins": "",
+   "time_budget": 30
+  },
+  {
+   "tag": "wf30_3_100_201805",
+   "max_members": 30,
+   "max_per_file": 3,
+   "min_trades": 100,
+   "wf_end": "2018-04",
+   "seed": 3,
+   "unit": "full",
+   "coins": "",
+   "time_budget": 30
+  },
+  {
+   "tag": "wf30_3_100_201806",
+   "max_members": 30,
+   "max_per_file": 3,
+   "min_trades": 100,
+   "wf_end": "2018-05",
+   "seed": 4,
+   "unit": "full",
+   "coins": "",
+   "time_budget": 30
+  },
+  {
    "tag": "wf30_3_100_201807",
    "max_members": 30,
    "max_per_file": 3,

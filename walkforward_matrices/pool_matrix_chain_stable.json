@@ -1,0 +1,125 @@
+{
+ "defaults": {
+  "objective": "combo",
+  "fee": 0,
+  "tune_weights": true,
+  "polish": true,
+  "end": "",
+  "time_budget": 4.0,
+  "seed": 0,
+  "repeat": false,
+  "repeat_hours": 0
+ },
+ "configs": [
+  {
+   "tag": "wanq50_1_5_s1",
+   "max_members": 50,
+   "max_per_file": 1,
+   "min_trades": 5,
+   "chain": "2018-02:2019-09",
+   "seed": 0,
+   "unit": "strat",
+   "coins": "",
+   "chain_stable": "3/4"
+  },
+  {
+   "tag": "wanq50_1_5_s2",
+   "max_members": 50,
+   "max_per_file": 1,
+   "min_trades": 5,
+   "chain": "2019-10:2021-05",
+   "seed": 1,
+   "unit": "strat",
+   "coins": "",
+   "chain_stable": "3/4"
+  },
+  {
+   "tag": "wanq50_1_5_s3",
+   "max_members": 50,
+   "max_per_file": 1,
+   "min_trades": 5,
+   "chain": "2021-06:2023-01",
+   "seed": 2,
+   "unit": "strat",
+   "coins": "",
+   "chain_stable": "3/4"
+  },
+  {
+   "tag": "wanq50_1_5_s4",
+   "max_members": 50,
+   "max_per_file": 1,
+   "min_trades": 5,
+   "chain": "2023-02:2024-09",
+   "seed": 3,
+   "unit": "strat",
+   "coins": "",
+   "chain_stable": "3/4"
+  },
+  {
+   "tag": "wanq50_1_5_s5",
+   "max_members": 50,
+   "max_per_file": 1,
+   "min_trades": 5,
+   "chain": "2024-10:2026-05",
+   "seed": 4,
+   "unit": "strat",
+   "coins": "",
+   "chain_stable": "3/4"
+  },
+  {
+   "tag": "wdnq50_5_5_s1",
+   "max_members": 50,
+   "max_per_file": 5,
+   "min_trades": 5,
+   "chain": "2018-02:2019-09",
+   "seed": 0,
+   "unit": "strat_coin",
+   "coins": "",
+   "chain_stable": "3/4"
+  },
+  {
+   "tag": "wdnq50_5_5_s2",
+   "max_members": 50,
+   "max_per_file": 5,
+   "min_trades": 5,
+   "chain": "2019-10:2021-05",
+   "seed": 1,
+   "unit": "strat_coin",
+   "coins": "",
+   "chain_stable": "3/4"
+  },
+  {
+   "tag": "wdnq50_5_5_s3",
+   "max_members": 50,
+   "max_per_file": 5,
+   "min_trades": 5,
+   "chain": "2021-06:2023-01",
+   "seed": 2,
+   "unit": "strat_coin",
+   "coins": "",
+   "chain_stable": "3/4"
+  },
+  {
+   "tag": "wdnq50_5_5_s4",
+   "max_members": 50,
+   "max_per_file": 5,
+   "min_trades": 5,
+   "chain": "2023-02:2024-09",
+   "seed": 3,
+   "unit": "strat_coin",
+   "coins": "",
+   "chain_stable": "3/4"
+  },
+  {
+   "tag": "wdnq50_5_5_s5",
+   "max_members": 50,
+   "max_per_file": 5,
+   "min_trades": 5,
+   "chain": "2024-10:2026-05",
+   "seed": 4,
+   "unit": "strat_coin",
+   "coins": "",
+   "chain_stable": "3/4"
+  }
+ ]
+}
