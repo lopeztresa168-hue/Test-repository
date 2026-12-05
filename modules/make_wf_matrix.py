@@ -34,6 +34,15 @@ ap.add_argument('--fee', type=float, default=0.0, help='added back to every trad
 ap.add_argument('--consensus', default='', help='C/H, trade-time filter (wf_eval --consensus)')
 ap.add_argument('--dyn', type=int, default=0, help='N months, dynamic members (wf_eval --dyn)')
 ap.add_argument('--trade-regime', default='', choices=['', 'with', 'bull', 'bear'], help='BTC MA200 filter at trade time (wf_eval --trade-regime)')
+ap.add_argument('--min-edge', type=float, default=0.0, help='minimum mean percent per trade of a candidate (pool_search --min-edge)')
+ap.add_argument('--drop-worst-coins', type=int, default=0, help='pool_search --drop-worst-coins')
+ap.add_argument('--min-pos-months', type=float, default=0.0, help='pool_search --min-pos-months')
+ap.add_argument('--dyn-coin', type=int, default=0)
+ap.add_argument('--calendar-drop', type=int, default=0)
+ap.add_argument('--cooloff', type=int, default=0)
+ap.add_argument('--max-open', type=int, default=0)
+ap.add_argument('--bagging', type=int, default=0, help='pool_search --bagging')
+ap.add_argument('--bag-frac', type=float, default=0.8)
 ap.add_argument('--code', default='', help='tag prefix letters (default derived from unit / coins)')
 a = ap.parse_args()
 code = a.code or {'full': 'wf', 'strat': 'wa', 'strat_coin': 'wd', 'strat_sess': 'wc'}[a.unit] + ('k' if a.coins else '')
@@ -53,6 +62,22 @@ if a.chain_stable:
     code += 'q'
 if a.hold > 1:
     code += f'h{a.hold}'
+if a.min_edge:
+    code += f'e{round(a.min_edge * 100):03d}'
+if a.drop_worst_coins:
+    code += f'x{a.drop_worst_coins}'
+if a.min_pos_months:
+    code += f'p{round(a.min_pos_months * 100)}'
+if a.dyn_coin:
+    code += f'k{a.dyn_coin}'
+if a.calendar_drop:
+    code += f'z{a.calendar_drop}'
+if a.cooloff:
+    code += f'o{a.cooloff}'
+if a.max_open:
+    code += f'u{a.max_open}'
+if a.bagging:
+    code += f'b{a.bagging}'
 if a.fee:
     code += f'f{round(a.fee * 100):02d}'
 if a.consensus:
@@ -62,7 +87,7 @@ if a.dyn:
 if a.trade_regime:
     code += 't' + a.trade_regime[0]
 code += OBJ.get(a.objective, '')
-extra = {k: v for k, v in dict(wf_window=a.wf_window or '', inner_val=a.inner_val or '', chain_stable=a.chain_stable, hold=a.hold if a.hold > 1 else '', consensus=a.consensus, dyn=a.dyn or '', trade_regime=a.trade_regime).items() if v != ''}
+extra = {k: v for k, v in dict(wf_window=a.wf_window or '', inner_val=a.inner_val or '', chain_stable=a.chain_stable, hold=a.hold if a.hold > 1 else '', consensus=a.consensus, dyn=a.dyn or '', trade_regime=a.trade_regime, min_edge=a.min_edge or '', drop_worst_coins=a.drop_worst_coins or '', bagging=a.bagging or '', bag_frac=(a.bag_frac if a.bagging and a.bag_frac != 0.8 else ''), dyn_coin=a.dyn_coin or '', calendar_drop=a.calendar_drop or '', cooloff=a.cooloff or '', max_open=a.max_open or '', min_pos_months=a.min_pos_months or '').items() if v != ''}
 for b in a.base:
     m, f, t = (int(x) for x in b.split(','))
     if a.chain:

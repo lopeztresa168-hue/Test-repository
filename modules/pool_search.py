@@ -781,6 +781,45 @@ UNITS = ('full', 'strat', 'strat_coin', 'strat_sess')
 
 
 def unit_pools(keys, CF, ns, a):
+    """_unit_pools + --min-edge: only candidates whose mean result per trade (net, in percent, on the history the search sees) is >= a.min_edge stay in a pool"""
+    nd = int(getattr(a, 'drop_worst_coins', 0) or 0)
+    if nd > 0:     # leak-free coin filter: the nd coins with the lowest mean result per trade ON THE HISTORY THE SEARCH SEES are left out (wf_eval reads dropped_coins.json)
+        ns_ = np.asarray(ns)
+        base_ = np.array([k[3] == 'all' for k in keys])
+        base_ = base_ if base_.any() else np.ones(len(keys), bool)
+        coin_ = np.array([k[1] for k in keys])
+        tot = {c: (CF['none'][base_ & (coin_ == c)].sum(), max(1, ns_[base_ & (coin_ == c)].sum())) for c in sorted(set(coin_[base_]))}
+        mean = {c: t / n for c, (t, n) in tot.items()}
+        worst = sorted(mean, key=mean.get)[:nd]
+        print(f'drop-worst-coins {nd}: ' + ', '.join(f'{c} {mean[c]:.3f}' for c in sorted(mean, key=mean.get)) + f'  -> dropped {worst}', flush=True)
+        os.makedirs(a.out, exist_ok=True)
+        json.dump(worst, open(os.path.join(a.out, 'dropped_coins.json'), 'w'))
+        kp = np.array([c not in worst for c in coin_])
+        keys, ns = [k for k, ok in zip(keys, kp) if ok], ns_[kp]
+        CF = {f: v[kp] for f, v in CF.items()}
+    pools = _unit_pools(keys, CF, ns, a)
+    E = float(getattr(a, 'min_edge', 0) or 0)
+    PM = float(getattr(a, 'min_pos_months', 0) or 0)
+    if E <= 0 and PM <= 0:
+        return pools
+    out = []
+    for name, k, C, n in pools:
+        n = np.asarray(n)
+        edge = C['none'].sum(1).astype(np.float64) / np.maximum(n, 1)
+        keep = edge >= E
+        if PM > 0:     # consistency: share of the months with a result that were positive
+            mm_ = C['none']
+            keep &= ((mm_ > 0).sum(1) / np.maximum((mm_ != 0).sum(1), 1)) >= PM
+        print(f'min-edge {E}: pool "{name or "all"}": {int(keep.sum())} of {len(k)} candidates have a mean result per trade >= {E}%', flush=True)
+        if keep.sum() == 0:
+            print('min-edge: no candidate passes - the best one by edge is kept so that a basket exists (flagged in edge.json)', flush=True)
+            keep = edge >= edge.max()
+            json.dump(dict(none_passed=True, best_edge=float(edge.max())), open(os.path.join(a.out, 'edge.json'), 'w'))
+        out.append((name, [kk for kk, ok in zip(k, keep) if ok], {f: v[keep] for f, v in C.items()}, n[keep]))
+    return out
+
+
+def _unit_pools(keys, CF, ns, a):
     """--unit changes ONLY what a candidate (a member of a basket) is; the search itself is unchanged.  The caches are not rebuilt: the monthly and daily
     series are sums, so coarser candidates are made here by adding the fine ones.
         full        strategy x coin x direction x session   (the usual pool; this function does nothing)
@@ -939,6 +978,45 @@ def window_slice(keys, CF, ns, idx, a):
     return [k for k, ok in zip(keys, keep) if ok], {f: v[keep] for f, v in CF.items()}, nz[keep].astype(np.int64), idx[sel]
 
 
+def bag_select(keys, CF, ns, a, idx):
+    """--bagging K: K independent searches, each on a random --bag-frac of the history MONTHS (so they really differ), each with 1/K of the time budget.
+    A candidate stays in the basket only if it was chosen in at least half of the K searches; its weight is the mean of the tuned weights it got.
+    Members that only one lucky search found are dropped.  The result is reported on the whole history.  Returns (sel, w) or None (history too short)."""
+    global DAY_STARTS
+    L = len(idx)
+    K = int(a.bagging)
+    m = max(12, int(L * a.bag_frac))
+    if L < 24:
+        print(f'bagging: only {L} months - too short, normal search', flush=True)
+        return None
+    save, budget, seed0 = DAY_STARTS, a.time_budget, a.seed
+    cnt, wsum, runs = {}, {}, []
+    try:
+        for b in range(K):
+            rng = np.random.default_rng(seed0 * 1000 + b + 1)
+            cols = sorted(int(x) for x in rng.choice(L, size=m, replace=False))
+            DAY_STARTS = save
+            CFb, DAY_STARTS = take_months(CF, cols)
+            X = CFb[series_key(a)]
+            a.time_budget, a.seed = budget / K, seed0 + b
+            sel, _ = search_multi(X, keys, a)
+            w = tune_weights(X, sel, a) if a.tune_weights else {i: 1.0 for i in sel}
+            runs.append(len(sel))
+            for i in sel:
+                cnt[i] = cnt.get(i, 0) + 1
+                wsum[i] = wsum.get(i, 0.0) + w[i]
+            print(f'bagging {b + 1}/{K}: {len(sel)} members on {m} of {L} months', flush=True)
+    finally:
+        DAY_STARTS, a.time_budget, a.seed = save, budget, seed0
+    need = -(-K // 2)
+    keep = [i for i, c in sorted(cnt.items(), key=lambda t: -t[1]) if c >= need]
+    if not keep:
+        keep = [i for i, c in sorted(cnt.items(), key=lambda t: -t[1])][:max(1, int(np.mean(runs)) // 2)]
+    print(f'bagging: {len(cnt)} different candidates chosen, {len(keep)} in >= {need} of {K} searches -> basket', flush=True)
+    json.dump(dict(bags=K, frac=a.bag_frac, sizes=runs, distinct=len(cnt), kept=len(keep)), open(os.path.join(a.out, 'bagging.json'), 'w'))
+    return keep, {i: wsum[i] / cnt[i] for i in keep}
+
+
 def inner_validate(keys, CF, ns, a, idx):
     """--inner-val F: the basket is SEARCHED on the first (1-F) of the months only; members whose own (weighted) result on the last F of the months is not
     positive are dropped.  Returns (sel, w) for report() on the whole history.  Nothing is dropped if that would empty the basket."""
@@ -976,6 +1054,10 @@ def run_pools(keys, CF, ns, idx, a):
         if a.baseline:
             sel, w = baseline_pick(k, a)
             return report(k, C, np.array(n), a, idx, sel=sel, w=w)
+        if a.bagging and not a.polish and not a.baseline:
+            bg = bag_select(k, C, n, a, idx)
+            if bg:
+                return report(k, C, np.array(n), a, idx, sel=bg[0], w=bg[1])
         if a.inner_val and not a.polish:
             iv = inner_validate(k, C, n, a, idx)
             if iv:
@@ -1164,6 +1246,11 @@ def main():
     ap.add_argument('--coins', default='', help='with --unit strat|strat_sess: comma list of coins; one separate pool and basket per coin')
     ap.add_argument('--baseline', choices=['', 'random', 'all'], default='', help='control group: NO search; random = random basket of the same shape (--seed), all = every candidate; weights 1')
     ap.add_argument('--regime-mode', choices=['', 'same', 'bull', 'bear'], default='', help='basket formed only on the history months of one BTC regime (close vs MA200): same = regime of the test month; needs --wf-end')
+    ap.add_argument('--bagging', type=int, default=0, help='K independent searches on random subsets of the history months; only candidates chosen in at least half of them stay')
+    ap.add_argument('--bag-frac', type=float, default=0.8, help='share of the history months every bagging search sees')
+    ap.add_argument('--drop-worst-coins', type=int, default=0, help='leave out the N coins with the lowest mean result per trade on the history the search sees')
+    ap.add_argument('--min-pos-months', type=float, default=0.0, help='only candidates that were positive in at least this share of their active months (e.g. 0.55)')
+    ap.add_argument('--min-edge', type=float, default=0.0, help='only candidates with a mean result per trade >= this (percent, net, on the history the search sees) are allowed; e.g. 0.1')
     ap.add_argument('--wf-window', type=int, default=0, help='rolling window: only the last N months of the history (after --wf-end) are used by the search')
     ap.add_argument('--inner-val', type=float, default=0.0, help='search on the first (1-F) of the months, keep only members that are positive on the last F (e.g. 0.33)')
     ap.add_argument('--chain-stable', default='', help='K/N: in --chain a member stays only if it was in >= K of the last N searched baskets (e.g. 3/4)')

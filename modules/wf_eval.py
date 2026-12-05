@@ -38,6 +38,29 @@ def trade_filters(T, a, m0, m1):
         tr = T[(T.ex >= lo) & (T.ex < m0)].groupby('m').pnl.sum()
         T = T[T.m.isin(set(tr[tr > 0].index))]
         info['dyn_members_on'] = int(len(tr[tr > 0]))
+    if a.dyn_coin:
+        lo = m0 - pd.DateOffset(months=a.dyn_coin)
+        tr = T[(T.ex >= lo) & (T.ex < m0)].groupby('coin').pnl.sum()
+        T = T[T.coin.isin(set(tr[tr > 0].index))]
+        info['dyn_coins_on'] = int(len(tr[tr > 0]))
+    if a.calendar_drop:     # the K worst (weekday x 4-hour block) entry slots on the history before the month are not traded
+        slot = lambda d: d.en.dt.dayofweek * 6 + d.en.dt.hour // 4
+        tr = T[T.ex < m0]
+        g = tr.groupby(slot(tr)).pnl.agg(['mean', 'count'])
+        g = g[g['count'] >= 30]
+        worst = set(g.sort_values('mean').index[:a.calendar_drop])
+        T = T[~slot(T).isin(worst)]
+        info['calendar_slots_dropped'] = len(worst)
+    if a.cooloff:     # a member's trade is skipped if its last N trades CLOSED before this entry were all losses
+        keep = pd.Series(True, index=T.index)
+        for _, g in T.groupby('m'):
+            ex = np.sort(g.ex.values.astype('datetime64[s]').astype(np.int64))
+            loss = (g.sort_values('ex').pnl.values < 0).astype(int)
+            cs = np.concatenate([[0], np.cumsum(loss)])
+            k = np.searchsorted(ex, g.en.values.astype('datetime64[s]').astype(np.int64), 'right')
+            bad = (k >= a.cooloff) & ((cs[k] - cs[np.clip(k - a.cooloff, 0, None)]) == a.cooloff)
+            keep[g.index] = ~bad
+        T = T[keep]
     if a.consensus:
         C, H = a.consensus.split('/')
         C, Hs = int(C), float(H) * 3600.0
@@ -68,8 +91,13 @@ def eval_one(sel, a, out, tag='', j=0):
     test = train_end + 1 + j        # j > 0: --hold, the same basket is kept for several months
     m0, m1 = test.start_time, (test + 1).start_time
     T, miss = load_trades(sel, a.data, a.password, a.fee, a.start, '2035-12')     # no upper cut: a trade entered in the test month may close later
+    dp = os.path.join(out, 'dropped_coins.json')     # pool_search --drop-worst-coins: those coins are not traded
+    if os.path.isfile(dp):
+        T = T[~T.coin.isin(json.load(open(dp)))]
     T, finfo = trade_filters(T, a, m0, m1)
     T = T.sort_values(['en', 'ex']).reset_index(drop=True)
+    if a.max_open and len(T):     # explicit cap on simultaneous positions (smaller than the sizing cap)
+        T = T[cap_mask(T.en.values.astype('datetime64[s]').astype(np.int64), T.ex.values.astype('datetime64[s]').astype(np.int64), int(a.max_open))]
     mp_path = os.path.join(out, 'mm_params.json')
     mp = json.load(open(mp_path)) if os.path.isfile(mp_path) else {}
     size, kcap = mp.get('size_stage1'), mp.get('max_positions')
@@ -105,6 +133,10 @@ def main():
     ap.add_argument('--wf-end', default='', help='last month of the training history (YYYY-MM); the test month is the next one')
     ap.add_argument('--consensus', default='', help='C/H: trade only when >= C different members enter the same coin+direction within +-H hours')
     ap.add_argument('--dyn', type=int, default=0, help='N: a member trades only if its own result over the N months before the test month is positive')
+    ap.add_argument('--dyn-coin', type=int, default=0, help='N: a coin is traded only if the basket made money on it over the N months before the test month')
+    ap.add_argument('--calendar-drop', type=int, default=0, help='K: leave out the K worst weekday x 4-hour entry slots of the history before the test month')
+    ap.add_argument('--cooloff', type=int, default=0, help='N: skip a member trade when its last N closed trades were all losses')
+    ap.add_argument('--max-open', type=int, default=0, help='N: at most N positions open at the same time')
     ap.add_argument('--trade-regime', default='', choices=['', 'with', 'bull', 'bear'], help='BTC vs MA200 filter on every trade (needs --regime)')
     ap.add_argument('--regime', default='', help='market_regime.json (for --trade-regime)')
     ap.add_argument('--hold', type=int, default=1, help='re-selection every N months: the basket is traded N months in a row (one row per month)')
