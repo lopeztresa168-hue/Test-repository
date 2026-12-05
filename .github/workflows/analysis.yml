@@ -3190,7 +3190,7 @@ jobs:
 
           BASE = {"objective": "green", "max_members": 25, "max_per_file": 3, "min_trades": 5, "fee": 0,
                   "tune_weights": False, "polish": False, "end": "", "time_budget": 0, "seed": 0,
-                  "repeat": False, "repeat_hours": 0, "wf_end": "", "unit": "full", "coins": "", "chain": "", "baseline": "", "regime_mode": "", "wf_window": "", "inner_val": "", "chain_stable": "", "hold": "", "consensus": "", "dyn": "", "trade_regime": ""}
+                  "repeat": False, "repeat_hours": 0, "wf_end": "", "unit": "full", "coins": "", "chain": "", "baseline": "", "regime_mode": "", "wf_window": "", "inner_val": "", "chain_stable": "", "hold": "", "consensus": "", "dyn": "", "trade_regime": "", "min_edge": "", "drop_worst_coins": "", "min_pos_months": "", "dyn_coin": "", "calendar_drop": "", "cooloff": "", "max_open": "", "bagging": "", "bag_frac": ""}
           defaults = raw.get("defaults") or {}
           if not isinstance(defaults, dict):
               fail("«defaults» باید یک آبجکت باشد.")
@@ -3252,6 +3252,15 @@ jobs:
                   "consensus": as_str(m["consensus"]).replace(" ", ""),
                   "dyn": as_str(m["dyn"]),
                   "trade_regime": as_str(m["trade_regime"]).replace(" ", ""),
+                  "min_edge": as_str(m["min_edge"]),
+                  "drop_worst_coins": as_str(m["drop_worst_coins"]),
+                  "min_pos_months": as_str(m["min_pos_months"]),
+                  "dyn_coin": as_str(m["dyn_coin"]),
+                  "calendar_drop": as_str(m["calendar_drop"]),
+                  "cooloff": as_str(m["cooloff"]),
+                  "max_open": as_str(m["max_open"]),
+                  "bagging": as_str(m["bagging"]),
+                  "bag_frac": as_str(m["bag_frac"]),
               }
               if r["objective"] not in ("green", "sortino", "sharpe", "lev", "combo", "mm"):
                   fail(f"[{tag}] objective={r['objective']}")
@@ -3287,6 +3296,19 @@ jobs:
                   fail(f"[{tag}] dyn={r['dyn']} (تعداد ماه، عدد صحیح)")
               if r["trade_regime"] not in ("", "with", "bull", "bear"):
                   fail(f"[{tag}] trade_regime={r['trade_regime']} (with | bull | bear)")
+              if r["min_edge"] and not re.fullmatch(r"[0-9]*\.?[0-9]+", r["min_edge"]):
+                  fail(f"[{tag}] min_edge={r['min_edge']} (درصد میانگین هر معامله، مثل 0.1)")
+              if r["drop_worst_coins"] and not re.fullmatch(r"[0-9]+", r["drop_worst_coins"]):
+                  fail(f"[{tag}] drop_worst_coins={r['drop_worst_coins']} (عدد صحیح)")
+              if r["min_pos_months"] and not re.fullmatch(r"[0-9]*\.?[0-9]+", r["min_pos_months"]):
+                  fail(f"[{tag}] min_pos_months={r['min_pos_months']} (کسر مثل 0.55)")
+              for _k in ("dyn_coin", "calendar_drop", "cooloff", "max_open"):
+                  if r[_k] and not re.fullmatch(r"[0-9]+", r[_k]):
+                      fail(f"[{tag}] {_k}={r[_k]} (عدد صحیح)")
+              if r["bagging"] and not re.fullmatch(r"[0-9]+", r["bagging"]):
+                  fail(f"[{tag}] bagging={r['bagging']} (تعداد جست‌وجو، عدد صحیح)")
+              if r["bag_frac"] and not re.fullmatch(r"0?\.[0-9]+", r["bag_frac"]):
+                  fail(f"[{tag}] bag_frac={r['bag_frac']} (کسر مثل 0.8)")
               if r["baseline"] not in ("", "random", "all"):
                   fail(f"[{tag}] baseline={r['baseline']} (random | all)")
               if r["chain"] and not re.fullmatch(r"[0-9]{4}-[0-9]{2}:[0-9]{4}-[0-9]{2}", r["chain"]):
@@ -3361,11 +3383,11 @@ jobs:
 
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as sm:
               sm.write(f"## pool_matrix — {len(configs)} تنظیمات / {len(combo_list)} ترکیب کش\n\n")
-              sm.write("| tag | objective | members | per_file | min_trades | fee | end | polish | budget | seed | repeat | wf_end | unit | coins | chain | baseline | regime | window | inner_val | stable | hold | consensus | dyn | trade_regime |\n")
-              sm.write("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n")
+              sm.write("| tag | objective | members | per_file | min_trades | fee | end | polish | budget | seed | repeat | wf_end | unit | coins | chain | baseline | regime | window | inner_val | stable | hold | consensus | dyn | trade_regime | min_edge | drop_coins | pos_months | dyn_coin | calendar | cooloff | max_open | bagging |\n")
+              sm.write("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n")
               for c in configs:
                   sm.write(f"| {c['tag']} | {c['objective']} | {c['max_members']} | {c['max_per_file']} | {c['min_trades']} | "
-                           f"{c['fee']} | {c['end'] or '-'} | {c['polish']} | {c['time_budget']} | {c['seed']} | {c['repeat']} | {c['wf_end'] or '-'} | {c['unit']} | {c['coins'] or '-'} | {c['chain'] or '-'} | {c['baseline'] or '-'} | {c['regime_mode'] or '-'} | {c['wf_window'] or '-'} | {c['inner_val'] or '-'} | {c['chain_stable'] or '-'} | {c['hold'] or '-'} | {c['consensus'] or '-'} | {c['dyn'] or '-'} | {c['trade_regime'] or '-'} |\n")
+                           f"{c['fee']} | {c['end'] or '-'} | {c['polish']} | {c['time_budget']} | {c['seed']} | {c['repeat']} | {c['wf_end'] or '-'} | {c['unit']} | {c['coins'] or '-'} | {c['chain'] or '-'} | {c['baseline'] or '-'} | {c['regime_mode'] or '-'} | {c['wf_window'] or '-'} | {c['inner_val'] or '-'} | {c['chain_stable'] or '-'} | {c['hold'] or '-'} | {c['consensus'] or '-'} | {c['dyn'] or '-'} | {c['trade_regime'] or '-'} | {c['min_edge'] or '-'} | {c['drop_worst_coins'] or '-'} | {c['min_pos_months'] or '-'} | {c['dyn_coin'] or '-'} | {c['calendar_drop'] or '-'} | {c['cooloff'] or '-'} | {c['max_open'] or '-'} | {c['bagging'] or '-'} |\n")
           PY
 
   pm-plan:
@@ -3802,6 +3824,15 @@ jobs:
       POOL_HOLD: ${{ matrix.config.hold }}
       POOL_CONSENSUS: ${{ matrix.config.consensus }}
       POOL_DYN: ${{ matrix.config.dyn }}
+      POOL_MIN_EDGE: ${{ matrix.config.min_edge }}
+      POOL_DROP_COINS: ${{ matrix.config.drop_worst_coins }}
+      POOL_MIN_POS: ${{ matrix.config.min_pos_months }}
+      POOL_DYN_COIN: ${{ matrix.config.dyn_coin }}
+      POOL_CALENDAR_DROP: ${{ matrix.config.calendar_drop }}
+      POOL_COOLOFF: ${{ matrix.config.cooloff }}
+      POOL_MAX_OPEN: ${{ matrix.config.max_open }}
+      POOL_BAGGING: ${{ matrix.config.bagging }}
+      POOL_BAG_FRAC: ${{ matrix.config.bag_frac }}
       POOL_TRADE_REGIME: ${{ matrix.config.trade_regime }}
       POOL_TUNE_WEIGHTS: ${{ matrix.config.tune_weights }}
       POOL_POLISH: ${{ matrix.config.polish }}
@@ -3864,6 +3895,10 @@ jobs:
           if [ -n "$POOL_WF_WINDOW" ]; then ARGS+=(--wf-window "$POOL_WF_WINDOW"); echo "🪟 پنجره‌ی غلتان: فقط $POOL_WF_WINDOW ماه آخر تاریخچه"; fi
           if [ -n "$POOL_INNER_VAL" ]; then ARGS+=(--inner-val "$POOL_INNER_VAL"); echo "🧪 اعتبارسنجی درونی: انتخاب روی بخش اول، نگه‌داشتن اعضایی که روی $POOL_INNER_VAL آخر تاریخچه دوام آوردند"; fi
           if [ -n "$POOL_CHAIN_STABLE" ]; then ARGS+=(--chain-stable "$POOL_CHAIN_STABLE"); echo "📌 فیلتر پایداری زنجیره: $POOL_CHAIN_STABLE"; fi
+          if [ -n "$POOL_BAGGING" ]; then ARGS+=(--bagging "$POOL_BAGGING"); if [ -n "$POOL_BAG_FRAC" ]; then ARGS+=(--bag-frac "$POOL_BAG_FRAC"); fi; echo "🎒 bagging: $POOL_BAGGING جست‌وجوی مستقل، فقط اعضای مشترک"; fi
+          if [ -n "$POOL_DROP_COINS" ]; then ARGS+=(--drop-worst-coins "$POOL_DROP_COINS"); echo "🪙 حذف $POOL_DROP_COINS ارز بدترین (بر اساس تاریخچه)"; fi
+          if [ -n "$POOL_MIN_POS" ]; then ARGS+=(--min-pos-months "$POOL_MIN_POS"); echo "📅 کاندید باید در حداقل $POOL_MIN_POS ماه‌هایش مثبت باشد"; fi
+          if [ -n "$POOL_MIN_EDGE" ]; then ARGS+=(--min-edge "$POOL_MIN_EDGE"); echo "🎯 فقط کاندیدهایی با میانگین سود هر معامله ≥ $POOL_MIN_EDGE٪ (معاملات کمتر، باکیفیت‌تر)"; fi
           if [ -n "$POOL_BASELINE" ]; then ARGS+=(--baseline "$POOL_BASELINE" --seed "${POOL_SEED:-0}"); echo "🎯 گروه کنترل بدون جست‌وجو: $POOL_BASELINE"; fi
           if [ -n "$POOL_CHAIN" ]; then ARGS+=(--chain "$POOL_CHAIN"); echo "⛓️ زنجیره: هر ماه از سبد ماه قبل شروع می‌کند ($POOL_CHAIN؛ بودجه‌ی زمان برای هر ماه)"; fi
           if [ -n "$POOL_WF_END" ]; then ARGS+=(--wf-end "$POOL_WF_END"); echo "🔬 walk-forward: جستجو فقط با تاریخچه تا $POOL_WF_END"; fi
@@ -3899,6 +3934,10 @@ jobs:
         run: |
           XARGS=()
           if [ -n "$POOL_CONSENSUS" ]; then XARGS+=(--consensus "$POOL_CONSENSUS"); echo "🤝 اجماع: $POOL_CONSENSUS"; fi
+          if [ -n "$POOL_DYN_COIN" ]; then XARGS+=(--dyn-coin "$POOL_DYN_COIN"); echo "🪙 ارز پویا: $POOL_DYN_COIN ماه"; fi
+          if [ -n "$POOL_CALENDAR_DROP" ]; then XARGS+=(--calendar-drop "$POOL_CALENDAR_DROP"); echo "🗓️ حذف $POOL_CALENDAR_DROP بدترین بازه‌ی روز×ساعت"; fi
+          if [ -n "$POOL_COOLOFF" ]; then XARGS+=(--cooloff "$POOL_COOLOFF"); echo "🧊 استراحت بعد از $POOL_COOLOFF باخت پیاپی عضو"; fi
+          if [ -n "$POOL_MAX_OPEN" ]; then XARGS+=(--max-open "$POOL_MAX_OPEN"); echo "🔒 حداکثر $POOL_MAX_OPEN پوزیشن باز"; fi
           if [ -n "$POOL_DYN" ]; then XARGS+=(--dyn "$POOL_DYN"); echo "🔄 اعضای پویا: نتیجه‌ی $POOL_DYN ماه اخیر"; fi
           if [ -n "$POOL_TRADE_REGIME" ]; then XARGS+=(--trade-regime "$POOL_TRADE_REGIME" --regime /tmp/pool_regime/market_regime.json); echo "🌡️ فیلتر رژیم هنگام معامله: $POOL_TRADE_REGIME"; fi
           python -u modules/wf_eval.py --selected /tmp/pool_results/selected.csv --data /tmp/mm_src "${XARGS[@]}" \
