@@ -3033,6 +3033,7 @@ jobs:
     if: ${{ (startsWith(inputs.analysis_module, 'pool_matrix') || startsWith(inputs.analysis_module, 'walkforward_matrices')) }}
     outputs:
       configs: ${{ steps.cfg.outputs.configs }}
+      configs_min: ${{ steps.cfg.outputs.configs_min }}
       combos: ${{ steps.cfg.outputs.combos }}
       count: ${{ steps.cfg.outputs.count }}
       resolved_module: ${{ steps.cfg.outputs.resolved_module }}
@@ -3417,8 +3418,17 @@ jobs:
           def dump(o):
               return json.dumps(o, separators=(",", ":"), ensure_ascii=False)
 
+          # size guard: an env var is limited to 128 KB (Linux) and a job output to 1 MB; fail HERE with a clear message instead of "Argument list too long" later
+          _cm = dump([{k: c.get(k) for k in ("tag", "polish", "repeat", "time_budget", "repeat_until", "repeat_hours")} for c in configs])
+          for _name, _val, _lim in (("combos", dump(combo_list), 100000), ("configs_min", _cm, 100000), ("configs", dump(configs), 900000)):
+              print(f"[size] {_name}: {len(_val.encode()) / 1024:.1f} KB (limit {_lim // 1000} KB)")
+              if len(_val.encode()) > _lim:
+                  print(f"::error::خروجی {_name} بزرگ‌تر از حد مجاز است؛ تعداد کانفیگ/ترکیب‌ها را کم کنید")
+                  sys.exit(1)
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
               out.write(f"configs={dump(configs)}\n")
+              # pm-publish only needs these keys; the full list (all the filter fields) is > 128 KB and, as an env var, gave "Argument list too long"
+              out.write("configs_min=" + dump([{k: c.get(k) for k in ("tag", "polish", "repeat", "time_budget", "repeat_until", "repeat_hours")} for c in configs]) + "\n")
               out.write(f"combos={dump(combo_list)}\n")
               out.write(f"count={len(configs)}\n")
               out.write(f"resolved_module={('walkforward_matrices_pool' + mod[len('walkforward_matrices'):]) if POOLV else mod}\n")
@@ -4061,7 +4071,7 @@ jobs:
     runs-on: ubuntu-latest
     if: ${{ always() && (startsWith(inputs.analysis_module, 'pool_matrix') || startsWith(inputs.analysis_module, 'walkforward_matrices')) && needs.pm-final.result != 'skipped' && needs.pm-config.result == 'success' }}
     env:
-      CONFIGS: ${{ needs.pm-config.outputs.configs }}
+      CONFIGS: ${{ needs.pm-config.outputs.configs_min }}
       RUN_ID: ${{ github.run_id }}
     steps:
       - name: دانلود نتیجه‌ی همه‌ی tagها
