@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       analysis_module:
-        description: 'نام ماژول (fixed_batch | golden | portfolios | correlation | pool_search | pool_matrix | walkforward_matrices). pool_matrix: بدون نام = صف همه‌ی فایل‌های پوشه‌ی pool_matrix/ (هر اسمی)، pool_matrix:NAME یا pool_matrix:NAME.json = فقط همان فایل (اگر پوشه نبود، pool_matrix.json ریشه). walkforward_matrices: مثل قبل، با پوشه‌ی walkforward_matrices/'
+        description: 'نام ماژول (fixed_batch | golden | portfolios | correlation | pool_search | pool_matrix | walkforward_matrices | walkforward_matrices_pool). walkforward_matrices_pool: همان walkforward_matrices ولی استخر کاندید فقط استراتژی‌های pool_strategies.txt؛  pool_matrix: بدون نام = صف همه‌ی فایل‌های پوشه‌ی pool_matrix/ (هر اسمی)، pool_matrix:NAME یا pool_matrix:NAME.json = فقط همان فایل (اگر پوشه نبود، pool_matrix.json ریشه). walkforward_matrices: مثل قبل، با پوشه‌ی walkforward_matrices/'
         required: true
         default: ''
       chunk_start:
@@ -90,6 +90,10 @@ on:
         default: false
       pool_tag:
         description: '[pool_search] نام یک تنظیمات ماتریکس (توسط pool_matrix.yml پر می‌شود). با tag: هر تنظیمات در صف مستقل اجرا می‌شود، نتیجه‌اش در analysis_results/pool_matrix/<tag>.tar.gz.enc ذخیره می‌شود، polish از نتیجه‌ی همان tag ادامه می‌دهد، و پرچم اتمام/loop دست نمی‌خورد. خالی = رفتار قبلی'
+        required: false
+        default: ''
+      strategy_file:
+        description: '[walkforward_matrices_pool] مسیر فایل نام استراتژی‌ها در مخزن اصلی (هر خط یک نام؛ # = توضیح). خالی = pool_strategies.txt'
         required: false
         default: ''
       wf_chain:
@@ -3076,10 +3080,16 @@ jobs:
             "https://api.github.com/repos/$THIRD_REPO/contents/pool_matrix_done" \
             | jq -r 'if type=="array" then .[].name else empty end' \
             | sed -n 's/\.json$//p' > /tmp/pm_done.txt || true
+          : > /tmp/wfp_done.txt
+          curl -s -H "Authorization: token $GH_TOKEN" \
+            "https://api.github.com/repos/$THIRD_REPO/contents/walkforward_pool_done" \
+            | jq -r 'if type=="array" then .[].name else empty end' \
+            | sed -n 's/\.json$//p' > /tmp/wfp_done.txt || true
+          echo "✅ فایل‌های walkforward_matrices_pool انجام‌شده: $(tr '\n' ' ' < /tmp/wfp_done.txt)"
           echo "✅ فایل‌های pool_matrix/ انجام‌شده: $(tr '\n' ' ' < /tmp/pm_done.txt)"
           echo "✅ فایل‌های walk-forward انجام‌شده: $(tr '\n' ' ' < /tmp/wf_done.txt)"
           mkdir -p /tmp/failed_rec
-          for D in walkforward_failed pool_matrix_failed; do
+          for D in walkforward_failed pool_matrix_failed walkforward_pool_failed; do
             mkdir -p "/tmp/failed_rec/$D"
             for N in $(curl -s -H "Authorization: token $GH_TOKEN" \
                 "https://api.github.com/repos/$THIRD_REPO/contents/$D" \
@@ -3097,6 +3107,7 @@ jobs:
           POOL_MATRIX_TAGS: ${{ inputs.pool_matrix_tags }}
           POOL_SEED_OFFSET: ${{ inputs.pool_seed }}
           POOL_MODULE: ${{ inputs.analysis_module }}
+          STRATEGY_FILE: ${{ inputs.strategy_file }}
         run: |
           python3 - <<'PY'
           import glob, json, os, re, sys
@@ -3110,6 +3121,19 @@ jobs:
                         ".github/workflows/pool_matrix.json", "config/pool_matrix.json"]
           path = next((p for p in CANDIDATES if os.path.isfile(p)), None)
           mod = os.environ.get("POOL_MODULE", "")
+          # walkforward_matrices_pool[:NAME] = EXACTLY walkforward_matrices, but the candidate pool is limited to the strategies listed in pool_strategies.txt
+          # (own done/failed folders in the third repo, tags get the prefix S so nothing of the normal runs is touched)
+          POOLV = mod.startswith("walkforward_matrices_pool")
+          STRAT_FILE = (os.environ.get("STRATEGY_FILE") or "").strip() or "pool_strategies.txt"
+          if not re.fullmatch(r"[A-Za-z0-9_./ -]{1,120}", STRAT_FILE) or ".." in STRAT_FILE:
+              fail(f"strategy_file={STRAT_FILE!r} نامعتبر")
+          if POOLV:
+              mod = "walkforward_matrices" + mod[len("walkforward_matrices_pool"):]
+              if not os.path.isfile(STRAT_FILE):
+                  fail(f"فایل {STRAT_FILE} (نام استراتژی‌ها، هر خط یکی) در ریشه‌ی مخزن اصلی یافت نشد.")
+              if not any(l.split("#", 1)[0].strip() for l in open(STRAT_FILE, encoding="utf-8")):
+                  fail(f"{STRAT_FILE} خالی است.")
+              print(f"🎯 استخر کاندید محدود به استراتژی‌های {STRAT_FILE}")
           chain = os.environ.get("WF_CHAIN", "").strip() == "1"
           wf_names = []
           if mod.startswith("walkforward_matrices"):
@@ -3120,7 +3144,7 @@ jobs:
               # بدون نام: اولین فایلی که هنوز انجام نشده؛ بعد از اتمام، فایل بعدی خودکار اجرا می‌شود
               if not wf_names:
                   fail("هیچ فایل walkforward_matrices/pool_matrix_*.json یافت نشد.")
-              done = set(open("/tmp/wf_done.txt", encoding="utf-8").read().split())
+              done = set(open("/tmp/wfp_done.txt" if POOLV else "/tmp/wf_done.txt", encoding="utf-8").read().split())
               todo = [n for n in wf_names if n not in done]
               print(f"📚 فایل‌ها: {', '.join(wf_names)} | انجام‌شده: {', '.join(sorted(done)) or '-'}")
               if not todo:
@@ -3165,7 +3189,7 @@ jobs:
                   _nm = _nm[:-5]
               if _base == "walkforward_matrices":
                   _nm = _nm or "test"
-              _dir = "walkforward_failed" if _base == "walkforward_matrices" else "pool_matrix_failed"
+              _dir = ("walkforward_pool_failed" if POOLV else "walkforward_failed") if _base == "walkforward_matrices" else "pool_matrix_failed"
               _rp = f"/tmp/failed_rec/{_dir}/{_nm}.json"
               if os.path.isfile(_rp):
                   try:
@@ -3190,7 +3214,7 @@ jobs:
 
           BASE = {"objective": "green", "max_members": 25, "max_per_file": 3, "min_trades": 5, "fee": 0,
                   "tune_weights": False, "polish": False, "end": "", "time_budget": 0, "seed": 0,
-                  "repeat": False, "repeat_hours": 0, "wf_end": "", "unit": "full", "coins": "", "chain": "", "baseline": "", "regime_mode": "", "wf_window": "", "inner_val": "", "chain_stable": "", "hold": "", "consensus": "", "dyn": "", "trade_regime": "", "min_edge": "", "drop_worst_coins": "", "min_pos_months": "", "dyn_coin": "", "calendar_drop": "", "cooloff": "", "max_open": "", "bagging": "", "bag_frac": ""}
+                  "repeat": False, "repeat_hours": 0, "wf_end": "", "unit": "full", "coins": "", "chain": "", "baseline": "", "regime_mode": "", "wf_window": "", "inner_val": "", "chain_stable": "", "hold": "", "consensus": "", "dyn": "", "trade_regime": "", "min_edge": "", "drop_worst_coins": "", "min_pos_months": "", "dyn_coin": "", "calendar_drop": "", "cooloff": "", "max_open": "", "dir_pick": "", "dyn_top": "", "member_win": "", "calendar_keep": "", "global_cool": "", "day_stop": "", "weekend_off": "", "min_gap": "", "coin_top": "", "month_stop": "", "bagging": "", "bag_frac": "", "only_strategies": ""}
           defaults = raw.get("defaults") or {}
           if not isinstance(defaults, dict):
               fail("«defaults» باید یک آبجکت باشد.")
@@ -3219,7 +3243,7 @@ jobs:
               if not isinstance(c, dict) or "tag" not in c:
                   fail(f"configs[{idx}]: فیلد tag الزامی است.")
               m = {**BASE, **defaults, **c}
-              tag = as_str(m["tag"])
+              tag = ("S" if POOLV else "") + as_str(m["tag"])
               if not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", tag):
                   fail(f"tag={tag!r} (فقط حروف/عدد/_/- تا ۴۰ حرف)")
               if tag in seen:
@@ -3259,7 +3283,18 @@ jobs:
                   "calendar_drop": as_str(m["calendar_drop"]),
                   "cooloff": as_str(m["cooloff"]),
                   "max_open": as_str(m["max_open"]),
+                  "dir_pick": as_str(m["dir_pick"]),
+                  "dyn_top": as_str(m["dyn_top"]),
+                  "member_win": as_str(m["member_win"]),
+                  "calendar_keep": as_str(m["calendar_keep"]),
+                  "global_cool": as_str(m["global_cool"]).replace(" ", ""),
+                  "day_stop": as_str(m["day_stop"]),
+                  "weekend_off": as_str(m["weekend_off"]),
+                  "min_gap": as_str(m["min_gap"]),
+                  "coin_top": as_str(m["coin_top"]),
+                  "month_stop": as_str(m["month_stop"]),
                   "bagging": as_str(m["bagging"]),
+                  "only_strategies": STRAT_FILE if POOLV else as_str(m["only_strategies"]),
                   "bag_frac": as_str(m["bag_frac"]),
               }
               if r["objective"] not in ("green", "sortino", "sharpe", "lev", "combo", "mm"):
@@ -3302,7 +3337,16 @@ jobs:
                   fail(f"[{tag}] drop_worst_coins={r['drop_worst_coins']} (عدد صحیح)")
               if r["min_pos_months"] and not re.fullmatch(r"[0-9]*\.?[0-9]+", r["min_pos_months"]):
                   fail(f"[{tag}] min_pos_months={r['min_pos_months']} (کسر مثل 0.55)")
-              for _k in ("dyn_coin", "calendar_drop", "cooloff", "max_open"):
+              for _k in ("member_win", "day_stop"):
+                  if r[_k] and not re.fullmatch(r"[0-9]*\.?[0-9]+", r[_k]):
+                      fail(f"[{tag}] {_k}={r[_k]} (عدد)")
+              if r["global_cool"] and not re.fullmatch(r"[0-9]+/[0-9]+", r["global_cool"]):
+                  fail(f"[{tag}] global_cool={r['global_cool']} (مثل 3/12: تعداد باخت پیاپی / ساعت توقف)")
+              if r["min_gap"] and not re.fullmatch(r"[0-9]*\.?[0-9]+", r["min_gap"]):
+                  fail(f"[{tag}] min_gap={r['min_gap']} (ساعت)")
+              if r["month_stop"] and not re.fullmatch(r"[0-9]*\.?[0-9]+", r["month_stop"]):
+                  fail(f"[{tag}] month_stop={r['month_stop']} (درصد، مثل 3)")
+              for _k in ("dyn_coin", "calendar_drop", "cooloff", "max_open", "dir_pick", "coin_top", "dyn_top", "weekend_off", "calendar_keep"):
                   if r[_k] and not re.fullmatch(r"[0-9]+", r[_k]):
                       fail(f"[{tag}] {_k}={r[_k]} (عدد صحیح)")
               if r["bagging"] and not re.fullmatch(r"[0-9]+", r["bagging"]):
@@ -3377,7 +3421,7 @@ jobs:
               out.write(f"configs={dump(configs)}\n")
               out.write(f"combos={dump(combo_list)}\n")
               out.write(f"count={len(configs)}\n")
-              out.write(f"resolved_module={mod}\n")
+              out.write(f"resolved_module={('walkforward_matrices_pool' + mod[len('walkforward_matrices'):]) if POOLV else mod}\n")
               out.write(f"chain={'1' if chain else ''}\n")
               out.write(f"all_files={','.join(wf_names)}\n")
 
@@ -3776,7 +3820,7 @@ jobs:
           POOL_SEED: ${{ inputs.pool_seed }}
         run: |
           echo "🔁 هنوز ${{ needs.pm-collect.outputs.blocking }} فایل پردازش‌نشده مانده — اجرای بعدی pool_matrix..."
-          ARGS=(-f analysis_module="${{ needs.pm-config.outputs.resolved_module }}" -f pool_seed="${POOL_SEED:-0}")
+          ARGS=(-f analysis_module="${{ needs.pm-config.outputs.resolved_module }}" -f pool_seed="${POOL_SEED:-0}" -f strategy_file="${{ inputs.strategy_file }}")
           if [ "${{ needs.pm-config.outputs.chain }}" = "1" ]; then ARGS+=(-f wf_chain=1); fi
           if [ -n "$POOL_MATRIX_TAGS" ]; then ARGS+=(-f pool_matrix_tags="$POOL_MATRIX_TAGS"); fi
           for attempt in 1 2 3; do
@@ -3831,7 +3875,18 @@ jobs:
       POOL_CALENDAR_DROP: ${{ matrix.config.calendar_drop }}
       POOL_COOLOFF: ${{ matrix.config.cooloff }}
       POOL_MAX_OPEN: ${{ matrix.config.max_open }}
+      POOL_DIR_PICK: ${{ matrix.config.dir_pick }}
+      POOL_DYN_TOP: ${{ matrix.config.dyn_top }}
+      POOL_MEMBER_WIN: ${{ matrix.config.member_win }}
+      POOL_CALENDAR_KEEP: ${{ matrix.config.calendar_keep }}
+      POOL_GLOBAL_COOL: ${{ matrix.config.global_cool }}
+      POOL_DAY_STOP: ${{ matrix.config.day_stop }}
+      POOL_WEEKEND_OFF: ${{ matrix.config.weekend_off }}
+      POOL_MIN_GAP: ${{ matrix.config.min_gap }}
+      POOL_COIN_TOP: ${{ matrix.config.coin_top }}
+      POOL_MONTH_STOP: ${{ matrix.config.month_stop }}
       POOL_BAGGING: ${{ matrix.config.bagging }}
+      POOL_ONLY_STRATEGIES: ${{ matrix.config.only_strategies }}
       POOL_BAG_FRAC: ${{ matrix.config.bag_frac }}
       POOL_TRADE_REGIME: ${{ matrix.config.trade_regime }}
       POOL_TUNE_WEIGHTS: ${{ matrix.config.tune_weights }}
@@ -3895,6 +3950,7 @@ jobs:
           if [ -n "$POOL_WF_WINDOW" ]; then ARGS+=(--wf-window "$POOL_WF_WINDOW"); echo "🪟 پنجره‌ی غلتان: فقط $POOL_WF_WINDOW ماه آخر تاریخچه"; fi
           if [ -n "$POOL_INNER_VAL" ]; then ARGS+=(--inner-val "$POOL_INNER_VAL"); echo "🧪 اعتبارسنجی درونی: انتخاب روی بخش اول، نگه‌داشتن اعضایی که روی $POOL_INNER_VAL آخر تاریخچه دوام آوردند"; fi
           if [ -n "$POOL_CHAIN_STABLE" ]; then ARGS+=(--chain-stable "$POOL_CHAIN_STABLE"); echo "📌 فیلتر پایداری زنجیره: $POOL_CHAIN_STABLE"; fi
+          if [ -n "$POOL_ONLY_STRATEGIES" ]; then ARGS+=(--only-strategies "$POOL_ONLY_STRATEGIES"); echo "🎯 استخر کاندید فقط استراتژی‌های $POOL_ONLY_STRATEGIES"; fi
           if [ -n "$POOL_BAGGING" ]; then ARGS+=(--bagging "$POOL_BAGGING"); if [ -n "$POOL_BAG_FRAC" ]; then ARGS+=(--bag-frac "$POOL_BAG_FRAC"); fi; echo "🎒 bagging: $POOL_BAGGING جست‌وجوی مستقل، فقط اعضای مشترک"; fi
           if [ -n "$POOL_DROP_COINS" ]; then ARGS+=(--drop-worst-coins "$POOL_DROP_COINS"); echo "🪙 حذف $POOL_DROP_COINS ارز بدترین (بر اساس تاریخچه)"; fi
           if [ -n "$POOL_MIN_POS" ]; then ARGS+=(--min-pos-months "$POOL_MIN_POS"); echo "📅 کاندید باید در حداقل $POOL_MIN_POS ماه‌هایش مثبت باشد"; fi
@@ -3937,6 +3993,16 @@ jobs:
           if [ -n "$POOL_DYN_COIN" ]; then XARGS+=(--dyn-coin "$POOL_DYN_COIN"); echo "🪙 ارز پویا: $POOL_DYN_COIN ماه"; fi
           if [ -n "$POOL_CALENDAR_DROP" ]; then XARGS+=(--calendar-drop "$POOL_CALENDAR_DROP"); echo "🗓️ حذف $POOL_CALENDAR_DROP بدترین بازه‌ی روز×ساعت"; fi
           if [ -n "$POOL_COOLOFF" ]; then XARGS+=(--cooloff "$POOL_COOLOFF"); echo "🧊 استراحت بعد از $POOL_COOLOFF باخت پیاپی عضو"; fi
+          if [ -n "$POOL_MEMBER_WIN" ]; then XARGS+=(--member-win "$POOL_MEMBER_WIN"); echo "🎯 فقط اعضای با نرخ برد ≥ ${POOL_MEMBER_WIN}%"; fi
+          if [ -n "$POOL_CALENDAR_KEEP" ]; then XARGS+=(--calendar-keep "$POOL_CALENDAR_KEEP"); echo "🗓️ فقط $POOL_CALENDAR_KEEP بهترین بازه‌ی روز×ساعت"; fi
+          if [ -n "$POOL_GLOBAL_COOL" ]; then XARGS+=(--global-cool "$POOL_GLOBAL_COOL"); echo "🧊 توقف کل سبد بعد از باخت پیاپی: $POOL_GLOBAL_COOL"; fi
+          if [ -n "$POOL_DAY_STOP" ]; then XARGS+=(--day-stop "$POOL_DAY_STOP"); echo "🛑 توقف روزانه پس از ${POOL_DAY_STOP}% ضرر"; fi
+          if [ -n "$POOL_DYN_TOP" ]; then XARGS+=(--dyn-top "$POOL_DYN_TOP"); echo "🥇 فقط $POOL_DYN_TOP عضو برتر تاریخچه"; fi
+          if [ -n "$POOL_WEEKEND_OFF" ]; then XARGS+=(--weekend-off "$POOL_WEEKEND_OFF"); echo "🚫 بدون ورود در آخر هفته"; fi
+          if [ -n "$POOL_MIN_GAP" ]; then XARGS+=(--min-gap "$POOL_MIN_GAP"); echo "⏳ فاصله‌ی حداقل $POOL_MIN_GAP ساعت بین دو ورود هر ارز"; fi
+          if [ -n "$POOL_DIR_PICK" ]; then XARGS+=(--dir-pick "$POOL_DIR_PICK"); echo "↕️ فقط جهت مثبت تاریخچه"; fi
+          if [ -n "$POOL_COIN_TOP" ]; then XARGS+=(--coin-top "$POOL_COIN_TOP"); echo "🏅 فقط $POOL_COIN_TOP ارز برتر تاریخچه"; fi
+          if [ -n "$POOL_MONTH_STOP" ]; then XARGS+=(--month-stop "$POOL_MONTH_STOP"); echo "🛑 توقف ورود پس از ${POOL_MONTH_STOP}% ضرر ماه"; fi
           if [ -n "$POOL_MAX_OPEN" ]; then XARGS+=(--max-open "$POOL_MAX_OPEN"); echo "🔒 حداکثر $POOL_MAX_OPEN پوزیشن باز"; fi
           if [ -n "$POOL_DYN" ]; then XARGS+=(--dyn "$POOL_DYN"); echo "🔄 اعضای پویا: نتیجه‌ی $POOL_DYN ماه اخیر"; fi
           if [ -n "$POOL_TRADE_REGIME" ]; then XARGS+=(--trade-regime "$POOL_TRADE_REGIME" --regime /tmp/pool_regime/market_regime.json); echo "🌡️ فیلتر رژیم هنگام معامله: $POOL_TRADE_REGIME"; fi
@@ -4014,7 +4080,7 @@ jobs:
           git clone --depth=1 --filter=blob:none --sparse \
             "https://x-access-token:${GH_TOKEN}@github.com/${THIRD_REPO}.git" /tmp/third_repo
           cd /tmp/third_repo
-          git sparse-checkout set analysis_results walkforward_done pool_matrix_done walkforward_failed pool_matrix_failed
+          git sparse-checkout set analysis_results walkforward_done pool_matrix_done walkforward_failed pool_matrix_failed walkforward_pool_done walkforward_pool_failed
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
 
@@ -4101,7 +4167,7 @@ jobs:
           TAGS=$(cat /tmp/pm_next_tags.txt)
           if [ -z "$TAGS" ]; then echo "ℹ️ هیچ tagی برای دور بعد نمانده."; exit 0; fi
           NEXT_SEED=$(( ${SEED_OFFSET:-0} + 1 ))
-          ARGS=(-f analysis_module="${{ needs.pm-config.outputs.resolved_module }}" -f pool_matrix_tags="$TAGS" -f pool_seed="$NEXT_SEED")
+          ARGS=(-f analysis_module="${{ needs.pm-config.outputs.resolved_module }}" -f pool_matrix_tags="$TAGS" -f pool_seed="$NEXT_SEED" -f strategy_file="${{ inputs.strategy_file }}")
           if [ "${{ needs.pm-config.outputs.chain }}" = "1" ]; then ARGS+=(-f wf_chain=1); fi
           for attempt in 1 2 3; do
             if gh workflow run analysis.yml --repo "${{ github.repository }}" --ref "${{ github.ref_name }}" "${ARGS[@]}" 2>&1; then
@@ -4114,7 +4180,7 @@ jobs:
           exit 1
 
       - name: ثبت فایل walk-forward انجام‌شده + اجرای خودکار فایل بعدی
-        if: ${{ always() && steps.publish.outcome == 'success' && (startsWith(needs.pm-config.outputs.resolved_module, 'walkforward_matrices:') || startsWith(needs.pm-config.outputs.resolved_module, 'pool_matrix:')) }}
+        if: ${{ always() && steps.publish.outcome == 'success' && (startsWith(needs.pm-config.outputs.resolved_module, 'walkforward_matrices:') || startsWith(needs.pm-config.outputs.resolved_module, 'walkforward_matrices_pool:') || startsWith(needs.pm-config.outputs.resolved_module, 'pool_matrix:')) }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CROSS_TOKEN: ${{ secrets.CROSS_REPO_TOKEN }}
@@ -4127,6 +4193,7 @@ jobs:
         run: |
           case "$RESOLVED" in
             pool_matrix:*)         NAME="${RESOLVED#pool_matrix:}";         DONE_DIR=pool_matrix_done; FAILED_DIR=pool_matrix_failed; MODBARE=pool_matrix;         FILEFMT="%s.json" ;;
+            walkforward_matrices_pool:*) NAME="${RESOLVED#walkforward_matrices_pool:}"; DONE_DIR=walkforward_pool_done; FAILED_DIR=walkforward_pool_failed; MODBARE=walkforward_matrices_pool; FILEFMT="pool_matrix_%s.json" ;;
             *)                     NAME="${RESOLVED#walkforward_matrices:}"; DONE_DIR=walkforward_done; FAILED_DIR=walkforward_failed; MODBARE=walkforward_matrices; FILEFMT="pool_matrix_%s.json" ;;
           esac
           NAME="${NAME%.json}"
@@ -4204,7 +4271,7 @@ jobs:
           }
           show_stuck() {
             local S="" f
-            for f in walkforward_failed/*.json pool_matrix_failed/*.json; do
+            for f in walkforward_failed/*.json pool_matrix_failed/*.json walkforward_pool_failed/*.json; do
               [ -f "$f" ] || continue
               jq -e '.stuck == true' "$f" >/dev/null 2>&1 || continue
               S+="- $(jq -r '.file + ": " + (.tags | join(", "))' "$f")"$'\n'
@@ -4226,7 +4293,7 @@ jobs:
             if GH_TOKEN="$CROSS_TOKEN" gh api "repos/$THIRD_REPO/contents/interrupt.flag" >/dev/null 2>&1; then
               echo "🛑 interrupt.flag هست — تلاش دوباره شروع نمی‌شود (ثبت ناموفق‌ها حفظ شد)."; exit 0
             fi
-            ARGS=(-f analysis_module="$RESOLVED" -f pool_matrix_tags="$BAD_CSV" -f pool_seed="${SEED_OFFSET:-0}")
+            ARGS=(-f analysis_module="$RESOLVED" -f pool_matrix_tags="$BAD_CSV" -f pool_seed="${SEED_OFFSET:-0}" -f strategy_file="${{ inputs.strategy_file }}")
             if [ "$CHAIN" = "1" ]; then ARGS+=(-f wf_chain=1); fi
             for attempt in 1 2 3; do
               if gh workflow run analysis.yml --repo "${{ github.repository }}" --ref "${{ github.ref_name }}" "${ARGS[@]}" 2>&1; then
@@ -4273,7 +4340,7 @@ jobs:
           if [ -z "$NEXT" ]; then echo "🎉 همه‌ی فایل‌های $MODBARE انجام شد."; show_stuck; exit 0; fi
           for attempt in 1 2 3; do
             if gh workflow run analysis.yml --repo "${{ github.repository }}" --ref "${{ github.ref_name }}" \
-                 -f analysis_module="$MODBARE" -f wf_chain=1 -f pool_seed=0 2>&1; then
+                 -f analysis_module="$MODBARE" -f wf_chain=1 -f pool_seed=0 -f strategy_file="${{ inputs.strategy_file }}" 2>&1; then
               echo "🔁 فایل بعدی ثبت شد: ${NEXT}"; exit 0
             fi
             sleep 5
