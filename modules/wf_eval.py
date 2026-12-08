@@ -28,7 +28,8 @@ from money_management import load_trades, cap_mask, unit_dd
 def trade_filters(T, a, m0, m1):
     """TRADING-time filters of the walk-forward test (the basket itself is not changed).  All of them use only what was known before the test month / before the entry:
       --dyn N          a member is switched OFF for the test month unless its own weighted result over the N months before it is positive (trades closed before the month)
-      --consensus C/H  a trade is taken only if >= C DIFFERENT members of the basket entered the same coin in the same direction within +-H hours of it (itself counted)
+      --consensus C/H  CAUSAL: a trade is taken only if >= C DIFFERENT members of the basket entered the same coin in the same direction in the H hours up to and including
+                       its own entry (itself counted) - i.e. the consensus already existed at the moment of entry; later signals are never used
       --trade-regime with|bull|bear   BTC close vs MA200 on the day BEFORE the entry: with = longs only in a bull market and shorts only in a bear market,
                                       bull / bear = every trade only in that regime
     -> (T of the test month, info)"""
@@ -51,6 +52,32 @@ def trade_filters(T, a, m0, m1):
         worst = set(g.sort_values('mean').index[:a.calendar_drop])
         T = T[~slot(T).isin(worst)]
         info['calendar_slots_dropped'] = len(worst)
+    if a.member_win:     # only members whose win rate on the history before the test month is >= W percent (min 20 trades)
+        tr = T[T.ex < m0].groupby('m').r.agg(lambda x: (x > 0).mean() * 100)
+        cnt = T[T.ex < m0].groupby('m').r.size()
+        T = T[T.m.isin(set(tr[(tr >= a.member_win) & (cnt >= 20)].index))]
+        info['win_members_on'] = int(((tr >= a.member_win) & (cnt >= 20)).sum())
+    if a.calendar_keep:     # the opposite of --calendar-drop: ONLY the K best weekday x 4-hour entry slots of the history before the month
+        slot = lambda d: d.en.dt.dayofweek * 6 + d.en.dt.hour // 4
+        tr = T[T.ex < m0]
+        g = tr.groupby(slot(tr)).pnl.agg(['mean', 'count'])
+        g = g[g['count'] >= 30]
+        T = T[slot(T).isin(set(g.sort_values('mean', ascending=False).index[:a.calendar_keep]))]
+        info['calendar_slots_kept'] = int(min(a.calendar_keep, len(g)))
+    if a.dyn_top:     # only the K members with the best mean result per trade on the history before the test month (min 20 trades)
+        tr = T[T.ex < m0].groupby('m').pnl.agg(['mean', 'count'])
+        tr = tr[tr['count'] >= 20].sort_values('mean', ascending=False)
+        T = T[T.m.isin(set(tr.index[:a.dyn_top]))]
+        info['top_members'] = int(min(a.dyn_top, len(tr)))
+    if a.dir_pick:     # only the direction(s) (BUY / SELL) whose mean result on the history before the test month is positive
+        tr = T[T.ex < m0].groupby('dir').pnl.mean()
+        T = T[T.dir.isin(set(tr[tr > 0].index))]
+        info['dirs_on'] = ','.join(sorted(tr[tr > 0].index))
+    if a.coin_top:     # only the K coins with the best mean result per trade on the history before the test month (min 20 trades)
+        tr = T[T.ex < m0].groupby('coin').pnl.agg(['mean', 'count'])
+        tr = tr[tr['count'] >= 20].sort_values('mean', ascending=False)
+        T = T[T.coin.isin(set(tr.index[:a.coin_top]))]
+        info['top_coins'] = int(min(a.coin_top, len(tr)))
     if a.cooloff:     # a member's trade is skipped if its last N trades CLOSED before this entry were all losses
         keep = pd.Series(True, index=T.index)
         for _, g in T.groupby('m'):
@@ -65,15 +92,57 @@ def trade_filters(T, a, m0, m1):
         C, H = a.consensus.split('/')
         C, Hs = int(C), float(H) * 3600.0
         Hd = pd.Timedelta(seconds=Hs)
-        W = T[(T.en >= m0 - Hd) & (T.en < m1 + Hd)]
+        W = T[(T.en >= m0 - Hd) & (T.en < m1)]
         ok = pd.Series(False, index=W.index)
         for _, g in W.groupby(['coin', 'dir']):
             en = g.en.values.astype('datetime64[s]').astype(np.int64)
             mm = g.m.values
-            flags = [len(np.unique(mm[np.abs(en - e) <= Hs])) >= C for e in en]
+            flags = [len(np.unique(mm[(en <= e) & (en >= e - Hs)])) >= C for e in en]
             ok[g.index] = flags
         T = W[ok]
     T = T[(T.en >= m0) & (T.en < m1)]
+    if a.weekend_off and len(T):     # no entries on Saturday / Sunday
+        T = T[T.en.dt.dayofweek < 5]
+    if a.min_gap and len(T):     # per coin: a new entry only >= H hours after the previous TAKEN entry of that coin
+        keep = pd.Series(False, index=T.index)
+        for _, g in T.sort_values('en').groupby('coin'):
+            last, ok = None, []
+            for e in g.en.values.astype('datetime64[s]').astype(np.int64):
+                if last is None or e - last >= a.min_gap * 3600:
+                    ok.append(True); last = e
+                else:
+                    ok.append(False)
+            keep[g.sort_values('en').index] = ok
+        T = T[keep]
+    if (a.global_cool or a.day_stop) and len(T):     # sequential, exact: only trades that were really TAKEN and already closed count
+        N, Hc = (int(x) for x in a.global_cool.split('/')) if a.global_cool else (0, 0)
+        g = T.sort_values(['en', 'ex'])
+        en_s = g.en.values.astype('datetime64[s]').astype(np.int64)
+        ex_s = g.ex.values.astype('datetime64[s]').astype(np.int64)
+        pn_s = g.pnl.values.astype(float)
+        day_s = en_s // 86400
+        tk_ex, tk_pn, ok = [], [], np.zeros(len(g), bool)
+        for i in range(len(g)):
+            e = en_s[i]
+            cl = [(x, p) for x, p in zip(tk_ex, tk_pn) if x <= e]
+            block = False
+            if N and len(cl) >= N:
+                last = sorted(cl)[-N:]
+                if all(p < 0 for _, p in last) and e - last[-1][0] < Hc * 3600:
+                    block = True
+            if a.day_stop and not block:
+                if sum(p for x, p in cl if x // 86400 == day_s[i]) <= -a.day_stop:
+                    block = True
+            if not block:
+                ok[i] = True; tk_ex.append(ex_s[i]); tk_pn.append(pn_s[i])
+        T = g[ok]
+    if a.month_stop and len(T):     # circuit breaker: once the CLOSED trades of this month sum to <= -X percent, no new entry until the month ends
+        g = T.sort_values('ex')
+        cs = np.cumsum(g.pnl.values.astype(float))
+        hit = np.where(cs <= -a.month_stop)[0]
+        if len(hit):
+            T = T[T.en < g.ex.values[hit[0]]]
+            info['month_stopped'] = 1
     if a.trade_regime and len(T):
         from pool_search import btc_bull_state
         s = btc_bull_state(a.regime).dropna()
@@ -131,11 +200,21 @@ def main():
     ap.add_argument('--data', required=True)
     ap.add_argument('--password', required=True)
     ap.add_argument('--wf-end', default='', help='last month of the training history (YYYY-MM); the test month is the next one')
-    ap.add_argument('--consensus', default='', help='C/H: trade only when >= C different members enter the same coin+direction within +-H hours')
+    ap.add_argument('--consensus', default='', help='C/H (causal): trade only when >= C different members entered the same coin+direction in the H hours up to this entry')
     ap.add_argument('--dyn', type=int, default=0, help='N: a member trades only if its own result over the N months before the test month is positive')
     ap.add_argument('--dyn-coin', type=int, default=0, help='N: a coin is traded only if the basket made money on it over the N months before the test month')
     ap.add_argument('--calendar-drop', type=int, default=0, help='K: leave out the K worst weekday x 4-hour entry slots of the history before the test month')
     ap.add_argument('--cooloff', type=int, default=0, help='N: skip a member trade when its last N closed trades were all losses')
+    ap.add_argument('--member-win', type=float, default=0.0, help='W: only members with a win rate >= W percent on the history before the test month')
+    ap.add_argument('--calendar-keep', type=int, default=0, help='K: ONLY the K best weekday x 4-hour entry slots of the history')
+    ap.add_argument('--global-cool', default='', help='N/H: after N consecutive losing closed trades (whole basket) no new entry for H hours')
+    ap.add_argument('--day-stop', type=float, default=0.0, help='X: no new entry for the rest of the day once the closed trades of that day sum to <= -X percent')
+    ap.add_argument('--dyn-top', type=int, default=0, help='K: only the K best members (mean percent per trade on the history before the test month)')
+    ap.add_argument('--weekend-off', type=int, default=0, choices=[0, 1], help='1: no entries on Saturday/Sunday')
+    ap.add_argument('--min-gap', type=float, default=0.0, help='H: per coin at least H hours between two taken entries')
+    ap.add_argument('--dir-pick', type=int, default=0, choices=[0, 1], help='1: only the direction (BUY/SELL) that was positive on the history before the test month')
+    ap.add_argument('--coin-top', type=int, default=0, help='K: only the K coins with the best mean percent per trade on the history before the test month')
+    ap.add_argument('--month-stop', type=float, default=0.0, help='X: stop new entries for the rest of the month once closed trades of the month sum to <= -X percent')
     ap.add_argument('--max-open', type=int, default=0, help='N: at most N positions open at the same time')
     ap.add_argument('--trade-regime', default='', choices=['', 'with', 'bull', 'bear'], help='BTC vs MA200 filter on every trade (needs --regime)')
     ap.add_argument('--regime', default='', help='market_regime.json (for --trade-regime)')

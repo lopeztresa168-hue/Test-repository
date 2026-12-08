@@ -750,6 +750,34 @@ def build_mode(a, idx):
 
 
 # ---------------------------------------------------------------- incremental pipeline: search
+def only_strategies(keys, CF, ns, a):
+    """--only-strategies FILE: the candidate pool is limited to the strategies named in FILE (one name per line, '#' comments and blank lines ignored; commas also split;
+    the usual suffixes _trades / .enc / .json are tolerated).  Everything else is never a candidate.  The caches are not touched.  -> keys, CF, ns"""
+    path = getattr(a, 'only_strategies', '')
+    if not path:
+        return keys, CF, ns
+    names = set()
+    for line in open(path, encoding='utf-8'):
+        line = line.split('#', 1)[0]
+        for t in line.replace(';', ',').split(','):
+            t = t.strip().strip('"\'')
+            for suf in ('.enc', '.json', '_trades'):
+                if t.endswith(suf):
+                    t = t[:-len(suf)]
+            if t:
+                names.add(t)
+    have = {k[0] for k in keys}
+    keep = np.array([k[0] in names for k in keys])
+    missing = sorted(names - have)
+    print(f'only-strategies {path}: {len(names)} names, {len(names) - len(missing)} found in the data; {int(keep.sum())} of {len(keys)} candidates stay'
+          + (f'; NOT FOUND: {", ".join(missing[:15])}' + (' ...' if len(missing) > 15 else '') if missing else ''), flush=True)
+    if not keep.any():
+        sys.exit('only-strategies: none of the listed strategies exists in the candidate data')
+    os.makedirs(a.out, exist_ok=True)
+    json.dump(dict(file=path, listed=len(names), found=len(names) - len(missing), missing=missing), open(os.path.join(a.out, 'only_strategies.json'), 'w'))
+    return [k for k, ok in zip(keys, keep) if ok], {f: v[keep] for f, v in CF.items()}, np.asarray(ns)[keep]
+
+
 def wf_slice(keys, CF, ns, idx, a):
     """--wf-end: cut months and days after the month a.wf_end off the candidate matrices (see docstring).  Returns keys, CF, ns, idx."""
     global DAY_STARTS
@@ -1199,9 +1227,10 @@ def search_mode(a, idx):
     if not keys:
         print('ERROR: no candidates at all', file=sys.stderr)
         sys.exit(4)
+    keys, CF, ns = only_strategies(keys, {f: np.vstack(v) for f, v in mats.items()}, np.array(ns), a)
     if a.chain:
-        return run_chain(keys, {f: np.vstack(v) for f, v in mats.items()}, np.array(ns), idx, a)
-    keys, CF, ns, idx = wf_slice(keys, {f: np.vstack(v) for f, v in mats.items()}, np.array(ns), idx, a)
+        return run_chain(keys, CF, ns, idx, a)
+    keys, CF, ns, idx = wf_slice(keys, CF, ns, idx, a)
     keys, CF, ns, idx = window_slice(keys, CF, ns, idx, a)
     keys, CF, ns, idx = regime_slice(keys, CF, ns, idx, a)
     run_pools(keys, CF, ns, idx, a)
@@ -1246,6 +1275,7 @@ def main():
     ap.add_argument('--coins', default='', help='with --unit strat|strat_sess: comma list of coins; one separate pool and basket per coin')
     ap.add_argument('--baseline', choices=['', 'random', 'all'], default='', help='control group: NO search; random = random basket of the same shape (--seed), all = every candidate; weights 1')
     ap.add_argument('--regime-mode', choices=['', 'same', 'bull', 'bear'], default='', help='basket formed only on the history months of one BTC regime (close vs MA200): same = regime of the test month; needs --wf-end')
+    ap.add_argument('--only-strategies', default='', help='file with strategy names (one per line): the candidate pool is limited to them')
     ap.add_argument('--bagging', type=int, default=0, help='K independent searches on random subsets of the history months; only candidates chosen in at least half of them stay')
     ap.add_argument('--bag-frac', type=float, default=0.8, help='share of the history months every bagging search sees')
     ap.add_argument('--drop-worst-coins', type=int, default=0, help='leave out the N coins with the lowest mean result per trade on the history the search sees')
@@ -1308,9 +1338,10 @@ def main():
         keys, CF, ns = build_candidates(a, idx)
         pickle.dump((keys, CF, ns), open(cache, 'wb'))
     print(f'{len(keys)} candidates, {CF["none"].shape[1]} months')
+    keys, CF, ns = only_strategies(keys, dict(CF), np.asarray(ns), a)
     if a.chain:
-        return run_chain(keys, dict(CF), np.asarray(ns), idx, a)
-    keys, CF, ns, idx = wf_slice(keys, dict(CF), np.asarray(ns), idx, a)
+        return run_chain(keys, CF, ns, idx, a)
+    keys, CF, ns, idx = wf_slice(keys, CF, ns, idx, a)
     keys, CF, ns, idx = window_slice(keys, CF, ns, idx, a)
     keys, CF, ns, idx = regime_slice(keys, CF, ns, idx, a)
     run_pools(keys, CF, ns, idx, a)

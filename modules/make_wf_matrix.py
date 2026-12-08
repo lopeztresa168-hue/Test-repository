@@ -40,6 +40,16 @@ ap.add_argument('--min-pos-months', type=float, default=0.0, help='pool_search -
 ap.add_argument('--dyn-coin', type=int, default=0)
 ap.add_argument('--calendar-drop', type=int, default=0)
 ap.add_argument('--cooloff', type=int, default=0)
+ap.add_argument('--dir-pick', type=int, default=0)
+ap.add_argument('--dyn-top', type=int, default=0)
+ap.add_argument('--member-win', type=float, default=0.0)
+ap.add_argument('--calendar-keep', type=int, default=0)
+ap.add_argument('--global-cool', default='')
+ap.add_argument('--day-stop', type=float, default=0.0)
+ap.add_argument('--weekend-off', type=int, default=0)
+ap.add_argument('--min-gap', type=float, default=0.0)
+ap.add_argument('--coin-top', type=int, default=0)
+ap.add_argument('--month-stop', type=float, default=0.0)
 ap.add_argument('--max-open', type=int, default=0)
 ap.add_argument('--bagging', type=int, default=0, help='pool_search --bagging')
 ap.add_argument('--bag-frac', type=float, default=0.8)
@@ -76,18 +86,38 @@ if a.cooloff:
     code += f'o{a.cooloff}'
 if a.max_open:
     code += f'u{a.max_open}'
+if a.dir_pick:
+    code += 'i'
+if a.dyn_top:
+    code += f'K{a.dyn_top}'
+if a.weekend_off:
+    code += 'W'
+if a.member_win:
+    code += f'V{a.member_win:g}'
+if a.calendar_keep:
+    code += f'Z{a.calendar_keep}'
+if a.global_cool:
+    code += 'C' + a.global_cool.replace('/', 'x')
+if a.day_stop:
+    code += f'D{round(a.day_stop * 10)}'
+if a.min_gap:
+    code += f'G{a.min_gap:g}'
+if a.coin_top:
+    code += f'j{a.coin_top}'
+if a.month_stop:
+    code += f'y{round(a.month_stop * 10)}'
 if a.bagging:
     code += f'b{a.bagging}'
 if a.fee:
     code += f'f{round(a.fee * 100):02d}'
 if a.consensus:
-    code += 'c' + a.consensus.replace('/', 'x')
+    code += 'cc' + a.consensus.replace('/', 'x')     # 'cc' = CAUSAL consensus (the old symmetric one, tag 'c', looked up to H hours into the future)
 if a.dyn:
     code += f'd{a.dyn}'
 if a.trade_regime:
     code += 't' + a.trade_regime[0]
 code += OBJ.get(a.objective, '')
-extra = {k: v for k, v in dict(wf_window=a.wf_window or '', inner_val=a.inner_val or '', chain_stable=a.chain_stable, hold=a.hold if a.hold > 1 else '', consensus=a.consensus, dyn=a.dyn or '', trade_regime=a.trade_regime, min_edge=a.min_edge or '', drop_worst_coins=a.drop_worst_coins or '', bagging=a.bagging or '', bag_frac=(a.bag_frac if a.bagging and a.bag_frac != 0.8 else ''), dyn_coin=a.dyn_coin or '', calendar_drop=a.calendar_drop or '', cooloff=a.cooloff or '', max_open=a.max_open or '', min_pos_months=a.min_pos_months or '').items() if v != ''}
+extra = {k: v for k, v in dict(wf_window=a.wf_window or '', inner_val=a.inner_val or '', chain_stable=a.chain_stable, hold=a.hold if a.hold > 1 else '', consensus=a.consensus, dyn=a.dyn or '', trade_regime=a.trade_regime, min_edge=a.min_edge or '', drop_worst_coins=a.drop_worst_coins or '', bagging=a.bagging or '', bag_frac=(a.bag_frac if a.bagging and a.bag_frac != 0.8 else ''), dyn_coin=a.dyn_coin or '', calendar_drop=a.calendar_drop or '', cooloff=a.cooloff or '', max_open=a.max_open or '', dir_pick=a.dir_pick or '', dyn_top=a.dyn_top or '', member_win=a.member_win or '', calendar_keep=a.calendar_keep or '', global_cool=a.global_cool, day_stop=a.day_stop or '', weekend_off=a.weekend_off or '', min_gap=a.min_gap or '', coin_top=a.coin_top or '', month_stop=a.month_stop or '', min_pos_months=a.min_pos_months or '').items() if v != ''}
 for b in a.base:
     m, f, t = (int(x) for x in b.split(','))
     if a.chain:
