@@ -4096,7 +4096,11 @@ jobs:
 
       - name: push یک‌جای نتایج همه‌ی tagها به مخزن سوم (تنها نویسنده)
         id: publish
+        env:
+          RESOLVED: ${{ needs.pm-config.outputs.resolved_module }}
         run: |
+          BUNDLE=0
+          case "$RESOLVED" in walkforward_matrices*) BUNDLE=1 ;; esac
           cd /tmp/third_repo
           mkdir -p analysis_results/pool_matrix
           OK_TAGS=""
@@ -4106,12 +4110,53 @@ jobs:
             TAG="$(basename "$d")"
             TAG="${TAG#pool-mresult-${RUN_ID}-}"
             if [ -s "${d}result.tar.gz.enc" ]; then
-              cp "${d}result.tar.gz.enc" "analysis_results/pool_matrix/${TAG}.tar.gz.enc"
-              git add --sparse -f "analysis_results/pool_matrix/${TAG}.tar.gz.enc"
+              if [ "$BUNDLE" = "1" ]; then
+                mkdir -p /tmp/bundle_in
+                cp "${d}result.tar.gz.enc" "/tmp/bundle_in/${TAG}.tar.gz.enc"
+              else
+                cp "${d}result.tar.gz.enc" "analysis_results/pool_matrix/${TAG}.tar.gz.enc"
+                git add --sparse -f "analysis_results/pool_matrix/${TAG}.tar.gz.enc"
+              fi
               OK_TAGS="$OK_TAGS $TAG"
               COUNT=$((COUNT + 1))
             fi
           done
+          if [ "$BUNDLE" = "1" ] && [ "$COUNT" -gt 0 ]; then
+            # walk-forward: all the tags of ONE idea (= one matrix file) go into ONE tar (the files inside are already encrypted, so no compression);
+            # more than 90 MB -> several parts <name>__part001.tar, <name>__part002.tar ...
+            python3 - <<'PY'
+          import os, re, tarfile, glob
+          res = os.environ["RESOLVED"]
+          nm = res.split(":", 1)[1] if ":" in res else res
+          nm = re.sub(r"\.json$", "", nm)
+          nm = re.sub(r"[^A-Za-z0-9_.-]", "_", nm)
+          if res.startswith("walkforward_matrices_pool"):
+              nm = "pool__" + nm
+          out = "analysis_results/pool_matrix"
+          if glob.glob(os.path.join(out, nm + ".tar")) or glob.glob(os.path.join(out, nm + "__part*.tar")):
+              nm += "__run" + os.environ["RUN_ID"]      # an earlier bundle of this idea exists (re-run of the missing tags): do not overwrite it
+          LIMIT = 90 * 1024 * 1024
+          files = sorted(glob.glob("/tmp/bundle_in/*.tar.gz.enc"))
+          parts, cur, size = [], [], 0
+          for f in files:
+              s = os.path.getsize(f)
+              if cur and size + s > LIMIT:
+                  parts.append(cur); cur, size = [], 0
+              cur.append(f); size += s
+          if cur:
+              parts.append(cur)
+          names = []
+          for i, p in enumerate(parts, 1):
+              fn = f"{nm}.tar" if len(parts) == 1 else f"{nm}__part{i:03d}.tar"
+              with tarfile.open(os.path.join(out, fn), "w") as t:
+                  for f in p:
+                      t.add(f, arcname=os.path.basename(f))
+              names.append(fn)
+              print(f"📦 {fn}: {len(p)} tag، {os.path.getsize(os.path.join(out, fn)) / 1048576:.1f} MB")
+          open("/tmp/bundle_names.txt", "w").write("\n".join(names) + "\n")
+          PY
+            while read -r BF; do git add --sparse -f "analysis_results/pool_matrix/$BF"; done < /tmp/bundle_names.txt
+          fi
           echo "ok_tags=${OK_TAGS# }" >> "$GITHUB_OUTPUT"
           echo "📦 نتیجه‌ی ${COUNT} tag آماده‌ی push است."
           if [ "$COUNT" -eq 0 ]; then
